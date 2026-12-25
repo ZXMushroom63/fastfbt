@@ -8,24 +8,74 @@ import torch
 import io
 from PIL import Image
 import uuid
+import time
+import numpy as np
+from one_euro import OneEuroFilter
 
 USE_FLOAT16 = True
-YOLO_WEIGHTS = "yolo26n-pose.pt"
+YOLO_WEIGHTS = "yolo26s.pt"
 # n - nano
 # s - small
 # m - medium
 # l - large
 # x - xtra large
+import logging
 
+logging.getLogger("ultralytics").setLevel(logging.ERROR)
 
 app = FastAPI()
 app.state.active_ws = None
 app.state.active_conn_id = None
 directory = Path(__file__).resolve().parent
 backend = "CPU"
+SENDRATEMS = 83.33
 with open(directory.joinpath("fbtHw.txt"), "r") as f:
     backend = f.read()
     print(f"server using {backend}")
+
+
+def merge_person_boxes(
+    boxes_xyxy: list[list[float]],
+    boxes_conf: list[float],
+    min_conf: float = 0.05,
+    expand: float = 0.15,
+):
+    filtered = [
+        (box, conf) for box, conf in zip(boxes_xyxy, boxes_conf) if conf >= min_conf
+    ]
+    if not filtered and boxes_xyxy and boxes_conf:
+        best_idx = max(range(len(boxes_conf)), key=lambda i: boxes_conf[i])
+        filtered = [(boxes_xyxy[best_idx], boxes_conf[best_idx])]
+    if not filtered:
+        return None, 0.0
+
+    x1 = min(b[0] for b, _ in filtered)
+    y1 = min(b[1] for b, _ in filtered)
+    x2 = max(b[2] for b, _ in filtered)
+    y2 = max(b[3] for b, _ in filtered)
+
+    if expand > 0.0:
+        w = x2 - x1
+        h = y2 - y1
+        dx = w * expand
+        dy = h * expand
+        x1 -= dx
+        y1 -= dy
+        x2 += dx
+        y2 += dy
+
+    # confidence weighting
+    total_conf = sum(c for _, c in filtered)
+    weighted_conf = (
+        sum(c * c for _, c in filtered) / total_conf if total_conf > 0 else 0.0
+    )
+
+    return [
+        round(float(x1), 2),
+        round(float(y1), 2),
+        round(float(x2), 2),
+        round(float(y2), 2),
+    ], round(float(weighted_conf), 4)
 
 
 def resolve_vino_device() -> str:
@@ -56,7 +106,7 @@ def load_yolo26(backend: str):
 @app.get("/", response_class=HTMLResponse)
 async def root():
     with open(directory.joinpath("index.html"), "r") as f:
-        return f.read().replace("SENDRATEMS", "83")
+        return f.read().replace("SENDRATEMS", str(SENDRATEMS))
 
 
 @app.websocket("/framepipe0")
@@ -73,26 +123,76 @@ async def websocket_endpoint(websocket: WebSocket):
             pass
     model = websocket.app.state.model
     device = websocket.app.state.device
+    box_filter = None
+    smoothed_box = None
+    dt = float(SENDRATEMS) / 1000.0
     while True:
         image_bytes = await websocket.receive_bytes()
         try:
             img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
 
-            results = model.predict(img, device=device, verbose=False, half=USE_FLOAT16)
+            results = model.predict(
+                img,
+                device=device,
+                verbose=False,
+                half=USE_FLOAT16,
+            )
             result = results[0]
 
-            keypoints_xy = []
-            keypoints_conf = []
-            if result.keypoints is not None and len(result.keypoints) > 0:
-                keypoints_xy = result.keypoints.xy.cpu().tolist()
-            if result.keypoints.conf is not None:
-                keypoints_conf = result.keypoints.conf.cpu().tolist()
+            boxes_xyxy = []
+            boxes_conf = []
+            if result.boxes is not None and len(result.boxes) > 0:
+                names = getattr(result, "names", None) or {}
+                cls_tensor = result.boxes.cls
+                xyxy_tensor = result.boxes.xyxy
+                conf_tensor = result.boxes.conf
+
+                for idx in range(len(result.boxes)):
+                    cls_id = int(cls_tensor[idx].item())
+                    label = names.get(cls_id, "")
+                    if label == "person" or (not label and cls_id == 0):
+                        boxes_xyxy.append(
+                            [round(v, 2) for v in xyxy_tensor[idx].tolist()]
+                        )
+                        boxes_conf.append(round(float(conf_tensor[idx].item()), 4))
+
+            merged_box, merged_conf = merge_person_boxes(
+                boxes_xyxy,
+                boxes_conf,
+                min_conf=0.25,
+                expand=0.15,
+            )
+
+            final_box = None
+            if merged_box is not None:
+                raw_arr = np.asarray(merged_box, dtype=np.float64)
+                conf_weight = float(np.clip(merged_conf, 0.05, 1.0))
+                dyn_min_cutoff = 0.4 + 1.2 * conf_weight
+
+                if box_filter is None:
+                    box_filter = OneEuroFilter(
+                        raw_arr,
+                        dx0=np.zeros_like(raw_arr),
+                        min_cutoff=dyn_min_cutoff,
+                        beta=0.02,
+                        d_cutoff=1.0,
+                    )
+                    smoothed_box = raw_arr.copy()
+                else:
+                    box_filter.min_cutoff = dyn_min_cutoff
+                    euro_out = np.asarray(box_filter(raw_arr, dt=dt), dtype=np.float64)
+                    alpha = 0.25 + 0.75 * conf_weight
+                    smoothed_box = (1.0 - alpha) * smoothed_box + alpha * euro_out
+
+                final_box = [round(float(v), 2) for v in smoothed_box.tolist()]
 
             await websocket.send_json(
                 {
-                    "num_people": len(keypoints_xy),
-                    "keypoints_xy": keypoints_xy,
-                    "keypoints_conf": keypoints_conf,
+                    "num_people": len(boxes_xyxy),
+                    "boxes_xyxy": boxes_xyxy,
+                    "boxes_conf": boxes_conf,
+                    "final_box": final_box,
+                    "final_conf": merged_conf,
                 }
             )
         except Exception as e:

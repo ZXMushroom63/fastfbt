@@ -1,7 +1,6 @@
 #https://github.com/Hobeom/OneEuroFilter-Numpy
 
 import numpy as np
-from time import time
 
 def smoothing_factor(t_e, cutoff):
     r = 2 * np.pi * cutoff * t_e
@@ -22,16 +21,16 @@ class OneEuroFilter:
         self.beta = np.full(x0.shape, beta)
         self.d_cutoff = np.full(x0.shape, d_cutoff)
         # Previous values.
-        self.x_prev = x0.astype(np.float)
+        self.x_prev = x0.astype(float)
         self.dx_prev = np.full(x0.shape, dx0)
-        self.t_prev = time()
+        self.t_prev = 0
 
-    def __call__(self, x):
+    def __call__(self, x, dt=1e-6):
         """Compute the filtered signal."""
         assert x.shape == self.data_shape
 
-        t = time()
-        t_e = t - self.t_prev
+        t = self.t_prev + dt
+        t_e = dt
         t_e = np.full(x.shape, t_e)
 
         # The filtered derivative of the signal.

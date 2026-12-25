@@ -123,7 +123,7 @@ def format_pip_progress(line, label):
         return line
     downloaded = int(parts[1])
     total = int(parts[3])
-    dl_mib = downloaded / _MIB
+    dl_mib = downloaded / 1024 / 1024
     if total <= 0:
         return f"0.0% ({dl_mib:.1f} MiB) [{label}]"
     pct = (downloaded / total) * 100.0
