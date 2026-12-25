@@ -62,10 +62,8 @@ def crop_square_for_pymafx(
 
     return raw_square, resized
 
-
 def _save_raw_crop_sync(crop_img: Image.Image, out_path: Path) -> None:
-    crop_img.save(out_path, format="PNG")
-
+    crop_img.save(out_path, format="PNG", compress_level=0)
 
 def merge_person_boxes(
     boxes_xyxy: list[list[float]],
@@ -109,3 +107,15 @@ def merge_person_boxes(
         round(float(x2), 2),
         round(float(y2), 2),
     ], round(float(weighted_conf), 4)
+
+
+def background_cropsave(img, final_box, crops_dir, frame_idx):
+    raw_square, _resized_crop = crop_square_for_pymafx(
+        img,
+        final_box,
+        target_size=224,
+        pad_scale=1.0,
+    )
+    if raw_square is not None:
+        crop_file = crops_dir / f"croppedhuman_{frame_idx:06d}.png"
+        _save_raw_crop_sync(raw_square, crop_file)

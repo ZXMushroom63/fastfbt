@@ -1,3 +1,5 @@
+import time
+import threading
 from config import SENDRATEMS, USE_FLOAT16, YOLO_WEIGHTS
 from fastapi import FastAPI, WebSocket
 from fastapi.responses import HTMLResponse
@@ -12,11 +14,7 @@ import numpy as np
 from one_euro import OneEuroFilter
 import asyncio
 import os
-from misc_processing import (
-    crop_square_for_pymafx,
-    _save_raw_crop_sync,
-    merge_person_boxes,
-)
+from misc_processing import background_cropsave, merge_person_boxes
 from misc_models import get_openvino_model_path, load_yolo26, resolve_vino_device
 import shutil
 import logging
@@ -40,6 +38,16 @@ async def root():
     with open(directory.joinpath("index.html"), "r") as f:
         return f.read().replace("SENDRATEMS", str(SENDRATEMS))
 
+@app.websocket("/statepipe0")
+async def websocket_statesync(websocket: WebSocket):
+    await websocket.accept()
+    while True:
+        time.sleep(1)
+        await websocket.send_json(
+            {
+                "selected": bpy.context.selected_objects[0].name,
+            }
+        )
 
 @app.websocket("/framepipe0")
 async def websocket_endpoint(websocket: WebSocket):
@@ -132,17 +140,7 @@ async def websocket_endpoint(websocket: WebSocket):
 
                 final_box = [round(float(v), 2) for v in smoothed_box.tolist()]
 
-            saved_crop_path = None
-            raw_square, _resized_crop = crop_square_for_pymafx(
-                img,
-                final_box,
-                target_size=224,
-                pad_scale=1.0,
-            )
-            if raw_square is not None:
-                crop_file = crops_dir / f"{conn_id[:8]}_{frame_idx:06d}.png"
-                await asyncio.to_thread(_save_raw_crop_sync, raw_square, crop_file)
-                saved_crop_path = str(crop_file)
+            threading.Thread(target=background_cropsave, args=(img, final_box, crops_dir, frame_idx), daemon=True).start()
 
             frame_idx += 1
 
@@ -153,7 +151,6 @@ async def websocket_endpoint(websocket: WebSocket):
                     "boxes_conf": boxes_conf,
                     "final_box": final_box,
                     "final_conf": merged_conf,
-                    "crop_path": saved_crop_path,
                 }
             )
         except Exception as e:

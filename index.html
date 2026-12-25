@@ -11,12 +11,13 @@
     <h1>
         gonna explode in a few seconds
     </h1>
-    <video autoplay style="transform: scaleX(-1); width: 50vw; border: 2px solid red;"></video><br>
+    <video autoplay style="transform: scaleX(-1); width: 50vw; border: 2px solid red; display: none;"></video><br>
     <canvas style="transform: scaleX(-1); width: 50vw; border: 2px solid blue">
     </canvas>
     <script>
         let dropcount = 0;
         const socket = new WebSocket("/framepipe0");
+        const statesocket = new WebSocket("/statepipe0");
         const ctx = document.querySelector("canvas").getContext("2d");
         ctx.fillStyle = "rgb(0,255,0)";
         (async function () {
@@ -35,6 +36,10 @@
                     console.error("server error: ", packet);
                 }
                 last_packet = packet;
+            });
+            statesocket.addEventListener("message", (msg) => {
+                const packet = JSON.parse(msg.data);
+                console.log(packet);
             });
             let k = 0;
             let inter = setInterval(() => {
