@@ -42,7 +42,6 @@ _install_proc: subprocess.Popen | None = None
 
 root = Path(__file__).resolve().parent
 
-
 ENUM_BACKENDS = [
     ("CPU", "0. CPU", "", 0),
     ("CUDA", "1. NVidia + CUDA", "", 1),
@@ -84,7 +83,6 @@ BACKEND_PIP_ARGS = {
 def get_venv_dir(backend: str | None = None) -> Path:
     selected = backend or bpy.context.scene.FbtEnumHardwareBackend
     return Path(bpy.utils.user_resource("DATAFILES")) / "fastfbt" / f"venv_{selected.lower()}"
-
 
 def get_venv_python(venv_dir: Path) -> Path:
     if os.name == "nt":

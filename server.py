@@ -1,4 +1,4 @@
-import time
+from config import SENDRATEMS, USE_FLOAT16, YOLO_WEIGHTS
 from fastapi import FastAPI, WebSocket
 from fastapi.responses import HTMLResponse
 import uvicorn
@@ -8,17 +8,17 @@ import torch
 import io
 from PIL import Image
 import uuid
-import time
 import numpy as np
 from one_euro import OneEuroFilter
-
-USE_FLOAT16 = True
-YOLO_WEIGHTS = "yolo26s.pt"
-# n - nano
-# s - small
-# m - medium
-# l - large
-# x - xtra large
+import asyncio
+import os
+from misc_processing import (
+    crop_square_for_pymafx,
+    _save_raw_crop_sync,
+    merge_person_boxes,
+)
+from misc_models import get_openvino_model_path, load_yolo26, resolve_vino_device
+import shutil
 import logging
 
 logging.getLogger("ultralytics").setLevel(logging.ERROR)
@@ -26,81 +26,13 @@ logging.getLogger("ultralytics").setLevel(logging.ERROR)
 app = FastAPI()
 app.state.active_ws = None
 app.state.active_conn_id = None
+
 directory = Path(__file__).resolve().parent
+
 backend = "CPU"
-SENDRATEMS = 83.33
 with open(directory.joinpath("fbtHw.txt"), "r") as f:
     backend = f.read()
     print(f"server using {backend}")
-
-
-def merge_person_boxes(
-    boxes_xyxy: list[list[float]],
-    boxes_conf: list[float],
-    min_conf: float = 0.05,
-    expand: float = 0.15,
-):
-    filtered = [
-        (box, conf) for box, conf in zip(boxes_xyxy, boxes_conf) if conf >= min_conf
-    ]
-    if not filtered and boxes_xyxy and boxes_conf:
-        best_idx = max(range(len(boxes_conf)), key=lambda i: boxes_conf[i])
-        filtered = [(boxes_xyxy[best_idx], boxes_conf[best_idx])]
-    if not filtered:
-        return None, 0.0
-
-    x1 = min(b[0] for b, _ in filtered)
-    y1 = min(b[1] for b, _ in filtered)
-    x2 = max(b[2] for b, _ in filtered)
-    y2 = max(b[3] for b, _ in filtered)
-
-    if expand > 0.0:
-        w = x2 - x1
-        h = y2 - y1
-        dx = w * expand
-        dy = h * expand
-        x1 -= dx
-        y1 -= dy
-        x2 += dx
-        y2 += dy
-
-    # confidence weighting
-    total_conf = sum(c for _, c in filtered)
-    weighted_conf = (
-        sum(c * c for _, c in filtered) / total_conf if total_conf > 0 else 0.0
-    )
-
-    return [
-        round(float(x1), 2),
-        round(float(y1), 2),
-        round(float(x2), 2),
-        round(float(y2), 2),
-    ], round(float(weighted_conf), 4)
-
-
-def resolve_vino_device() -> str:
-    if hasattr(torch, "xpu") and torch.xpu.is_available():
-        return "xpu"
-    return "cpu"
-
-
-def get_openvino_model_path(pt_weights: str) -> str:
-    pt_path = Path(pt_weights)
-    vino_dir = pt_path.with_name(f"{pt_path.stem}_openvino_model")
-    if not vino_dir.exists():
-        YOLO(str(pt_path)).export(format="openvino")
-    return str(vino_dir)
-
-
-def load_yolo26(backend: str):
-    mode = backend.strip().upper()
-
-    if mode == "VINO":
-        return YOLO(get_openvino_model_path(YOLO_WEIGHTS)), resolve_vino_device()
-    if mode in ("CUDA", "ROCM"):
-        return YOLO(YOLO_WEIGHTS), 0
-    if mode == "CPU":
-        return YOLO(YOLO_WEIGHTS), "cpu"
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -121,11 +53,25 @@ async def websocket_endpoint(websocket: WebSocket):
             await prev_ws.close(code=1000, reason="dropped in favour of newer client.")
         except Exception:
             pass
+
     model = websocket.app.state.model
     device = websocket.app.state.device
+
+    crops_dir = Path(directory).joinpath("crops")
+    try:
+        shutil.rmtree(crops_dir)
+    except:
+        pass
+    try:
+        os.mkdir(crops_dir)
+    except:
+        pass
+
     box_filter = None
     smoothed_box = None
     dt = float(SENDRATEMS) / 1000.0
+    frame_idx = 0
+
     while True:
         image_bytes = await websocket.receive_bytes()
         try:
@@ -186,6 +132,20 @@ async def websocket_endpoint(websocket: WebSocket):
 
                 final_box = [round(float(v), 2) for v in smoothed_box.tolist()]
 
+            saved_crop_path = None
+            raw_square, _resized_crop = crop_square_for_pymafx(
+                img,
+                final_box,
+                target_size=224,
+                pad_scale=1.0,
+            )
+            if raw_square is not None:
+                crop_file = crops_dir / f"{conn_id[:8]}_{frame_idx:06d}.png"
+                await asyncio.to_thread(_save_raw_crop_sync, raw_square, crop_file)
+                saved_crop_path = str(crop_file)
+
+            frame_idx += 1
+
             await websocket.send_json(
                 {
                     "num_people": len(boxes_xyxy),
@@ -193,6 +153,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     "boxes_conf": boxes_conf,
                     "final_box": final_box,
                     "final_conf": merged_conf,
+                    "crop_path": saved_crop_path,
                 }
             )
         except Exception as e:
@@ -200,6 +161,14 @@ async def websocket_endpoint(websocket: WebSocket):
 
 
 if __name__ == "__main__":
+    try:
+        shutil.rmtree(directory.joinpath("crops"))
+    except:
+        pass
+    try:
+        os.mkdir(directory.joinpath("crops"))
+    except:
+        pass
     app.state.model, app.state.device = load_yolo26(backend)
     uvicorn.run(
         app,
