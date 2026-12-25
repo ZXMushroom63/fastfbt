@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>fastfbt</title>
+</head>
+
+<body>
+    <h1>
+        gonna explode in a few seconds
+    </h1>
+    <video autoplay style="transform: scaleX(-1); width: 50vw; border: 2px solid red;"></video><br>
+    <canvas style="transform: scaleX(-1); width: 50vw; border: 2px solid blue">
+    </canvas>
+    <script>
+        let dropcount = 0;
+        const socket = new WebSocket("/framepipe0");
+        const ctx = document.querySelector("canvas").getContext("2d");
+        (async function () {
+            const video = document.querySelector("video");
+            const mediaStream = await navigator.mediaDevices.getUserMedia({ video: true });
+            video.srcObject = mediaStream;
+            video.load();
+            video.play();
+
+            let queueing = false;
+            setInterval(() => {
+                if (queueing) {
+                    dropcount++;
+                    document.querySelector("h1").innerText = `warning: ${dropcount} dropped frames`;
+                    return;
+                }
+                if (ctx.canvas.width !== video.videoWidth) {
+                    ctx.canvas.width = video.videoWidth;
+                }
+                if (ctx.canvas.height !== video.videoHeight) {
+                    ctx.canvas.height = video.videoHeight;
+                }
+                ctx.drawImage(video, 0, 0);
+                queueing = true;
+                ctx.canvas.toBlob((blob)=>{
+                    socket.send(blob),
+                    queueing = false;
+                }, "image/png", 1);
+            }, SENDRATEMS);
+        })();
+    </script>
+</body>
+
+</html>
