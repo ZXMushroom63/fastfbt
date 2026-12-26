@@ -18,6 +18,8 @@ from misc_processing import background_cropsave, merge_person_boxes
 from misc_models import get_openvino_model_path, load_yolo26, resolve_vino_device
 import shutil
 import logging
+import json
+bpy_selected = "(none)"
 
 logging.getLogger("ultralytics").setLevel(logging.ERROR)
 
@@ -38,14 +40,24 @@ async def root():
     with open(directory.joinpath("index.html"), "r") as f:
         return f.read().replace("SENDRATEMS", str(SENDRATEMS))
 
-@app.websocket("/statepipe0")
-async def websocket_statesync(websocket: WebSocket):
+@app.websocket("/ipcpipe0")
+async def websocket_ipc(websocket: WebSocket):
+    global bpy_selected
     await websocket.accept()
     while True:
-        time.sleep(1)
+        packet = json.loads(await websocket.receive_text())
+        bpy_selected = packet['selected']
+        print(f"receiveddata: {bpy_selected}")
+
+@app.websocket("/statepipe0")
+async def websocket_statesync(websocket: WebSocket):
+    global bpy_selected
+    await websocket.accept()
+    while True:
+        await asyncio.sleep(0.25)
         await websocket.send_json(
             {
-                "selected": bpy.context.selected_objects[0].name,
+                "selected": bpy_selected,
             }
         )
 

@@ -26,21 +26,29 @@ bl_info = {
     "category": "Animation",
 }
 
+import sys
 from pathlib import Path
+root = Path(__file__).resolve().parent
+sys.path.append(str(root.absolute()))
+
 import os
 import queue
 import subprocess
-import sys
 import threading
 import bpy
 from bpy.types import Operator, Panel
+import lib.websockets.asyncio.client as websockets
+import lib.websockets as websockets_base
+import time
+import asyncio
+import ssl
+import json
 
 fbt_thread: subprocess.Popen | None = None
 _install_queue: queue.Queue[tuple[str, str]] = queue.Queue()
 _install_worker: threading.Thread | None = None
 _install_proc: subprocess.Popen | None = None
-
-root = Path(__file__).resolve().parent
+dead = False
 
 ENUM_BACKENDS = [
     ("CPU", "0. CPU", "", 0),
@@ -88,7 +96,6 @@ def get_venv_python(venv_dir: Path) -> Path:
     if os.name == "nt":
         return venv_dir / "Scripts" / "python.exe"
     return venv_dir / "bin" / "python"
-
 
 def ensure_venv(venv_dir: Path) -> Path:
     venv_python = get_venv_python(venv_dir)
@@ -216,10 +223,7 @@ def start_server():
     except Exception as e:
         print(e)
         return str(e)
-
-    print("this is a log!")
     return "server will at some point start @ https://127.0.0.1:4545"
-
 
 def kill_server():
     global fbt_thread
@@ -227,7 +231,7 @@ def kill_server():
         fbt_thread.terminate()
         try:
             sys.stdout.flush()
-            fbt_thread.wait(timeout=3)
+            fbt_thread.wait(timeout=1)
         except subprocess.TimeoutExpired:
             fbt_thread.kill()
         fbt_thread = None
@@ -327,6 +331,18 @@ class FbtOpInstallDeps(Operator):
             self._timer = None
         _redraw_panels(context)
 
+class FbtBeginSession(bpy.types.Operator):
+    bl_idname = "fbt.begin"
+    bl_label = "Start FBT"
+
+    def execute(self, context):
+        self.report({'INFO'}, "not implemented")
+        return {'FINISHED'}
+
+def draw_fbt_button(self, context):
+    layout = self.layout
+    row = layout.row(align=True)
+    row.operator("fbt.begin", text="", icon='KEYTYPE_EXTREME_VEC')
 
 class FbtOpStartSvc(Operator):
     bl_idname = "fbt.startsvc"
@@ -378,19 +394,85 @@ class FbtRunnerPanel(Panel):
         row.operator("fbt.startsvc")
         row.operator("fbt.stopsvc")
 
+_loop = None
+_task = None
+#i hate python so much. how do you make a language worse than javascript
+async def comms_loop():
+    global dead
+    nossl = ssl.create_default_context()
+    nossl.check_hostname = False
+    nossl.verify_mode = ssl.CERT_NONE
+    while not dead:
+        await asyncio.sleep(3)
+        try:
+            async with websockets.connect("wss://127.0.0.1:4545/ipcpipe0", ssl=nossl) as socket:
+                while not dead:
+                    try:
+                        msg = await asyncio.wait_for(socket.recv(), timeout=0.25)
+                    except TimeoutError:
+                        pass
+                    except:
+                        break
+                    await socket.send(json.dumps({
+                        "selected": bpy.context.selected_objects[0].name if (len(bpy.context.selected_objects) == 1 and bpy.context.selected_objects[0].type == "ARMATURE") else "(none)"
+                    }))
+        except websockets_base.WebSocketException:
+            pass
+        except Exception as e:
+            print(f"CLIENT ERROR: {e}")
+            pass
+def _step_asyncio():
+    global _loop, _task
+    if dead or _loop is None:
+        return None
+    _loop.call_soon(_loop.stop)
+    _loop.run_forever()
+    if _task is not None and _task.done():
+        return None
+    return 0.05
+def start_main_thread_comms():
+    global _loop, _task
+    if _loop is None or _loop.is_closed():
+        _loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(_loop)
+    if _task is None or _task.done():
+        _task = _loop.create_task(comms_loop())
+    if not bpy.app.timers.is_registered(_step_asyncio):
+        bpy.app.timers.register(_step_asyncio, persistent=True)
+def stop_main_thread_comms():
+    global _loop, _task
+    if bpy.app.timers.is_registered(_step_asyncio):
+        bpy.app.timers.unregister(_step_asyncio)
+    if _task is not None and not _task.done():
+        _task.cancel()
+        if _loop is not None and not _loop.is_closed():
+            _loop.call_soon(_loop.stop)
+            _loop.run_forever()
+    if _loop is not None and not _loop.is_closed():
+        _loop.close()
+    _loop = None
+    _task = None
 
 def register():
     bpy.utils.register_class(FbtRunnerPanel)
     bpy.utils.register_class(FbtOpStartSvc)
     bpy.utils.register_class(FbtOpStopSvc)
     bpy.utils.register_class(FbtOpInstallDeps)
+    bpy.utils.register_class(FbtBeginSession)
     bpy.types.Scene.FbtEnumHardwareBackend = bpy.props.EnumProperty(items=ENUM_BACKENDS)
     bpy.types.Scene.FbtIsInstalling = bpy.props.BoolProperty(default=False)
     bpy.types.Scene.FbtInstallStatus = bpy.props.StringProperty(default="")
     bpy.types.Scene.FbtInstallLog = bpy.props.StringProperty(default="")
-
+    bpy.types.DOPESHEET_HT_header.prepend(draw_fbt_button)
+    start_main_thread_comms()
+    if root.joinpath("fbtHw.txt").exists():
+        with open(root.joinpath("fbtHw.txt"), "r") as f:
+            bpy.context.scene.FbtEnumHardwareBackend = f.read().strip().upper()
 
 def unregister():
+    global dead
+    bpy.types.DOPESHEET_HT_header.remove(draw_fbt_button)
+    bpy.utils.unregister_class(FbtBeginSession)
     bpy.utils.unregister_class(FbtRunnerPanel)
     bpy.utils.unregister_class(FbtOpStartSvc)
     bpy.utils.unregister_class(FbtOpStopSvc)
@@ -399,7 +481,10 @@ def unregister():
     del bpy.types.Scene.FbtIsInstalling
     del bpy.types.Scene.FbtInstallStatus
     del bpy.types.Scene.FbtInstallLog
+    
     kill_server()
+    dead = True
+    stop_main_thread_comms()
 
 
 if __name__ == "__main__":

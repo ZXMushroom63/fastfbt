@@ -11,13 +11,20 @@
     <h1>
         gonna explode in a few seconds
     </h1>
+    <span>currently selected: (none)</span>
     <video autoplay style="transform: scaleX(-1); width: 50vw; border: 2px solid red; display: none;"></video><br>
     <canvas style="transform: scaleX(-1); width: 50vw; border: 2px solid blue">
     </canvas>
     <script>
+        addEventListener("error", (e)=>alert(e.error));
         let dropcount = 0;
         const socket = new WebSocket("/framepipe0");
         const statesocket = new WebSocket("/statepipe0");
+
+        statesocket.addEventListener("message", (msg) => {
+            const packet = JSON.parse(msg.data);
+            document.querySelector("span").innerText = `currently selected: ${packet.selected}`;
+        });
         const ctx = document.querySelector("canvas").getContext("2d");
         ctx.fillStyle = "rgb(0,255,0)";
         (async function () {
@@ -36,10 +43,6 @@
                     console.error("server error: ", packet);
                 }
                 last_packet = packet;
-            });
-            statesocket.addEventListener("message", (msg) => {
-                const packet = JSON.parse(msg.data);
-                console.log(packet);
             });
             let k = 0;
             let inter = setInterval(() => {
@@ -85,7 +88,7 @@
                 }, "image/jpeg", quality);
 
                 // DRAW KEYPOINTS
-                if (last_packet) {
+                if (last_packet && last_packet.num_people > 0) {
                     const rect = last_packet.final_box;
                     ctx.strokeStyle = "rgb(0,255,0)";
                     ctx.lineWidth = 5*last_packet.final_conf;
