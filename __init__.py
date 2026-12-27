@@ -51,40 +51,79 @@ _install_proc: subprocess.Popen | None = None
 dead = False
 
 ENUM_BACKENDS = [
-    ("CPU", "0. CPU", "", 0),
-    ("CUDA", "1. NVidia + CUDA", "", 1),
-    ("ROCM", "2. AMD + ROCm", "", 2),
-    ("VINO", "3. Intel GPU/XPU + OpenVINO", "", 3),
+    
+    ("CUDA", "1. NVidia + CUDA", "", 0),
+   #  ("CPU", "0. CPU", "", 1),
+   #  ("ROCM", "2. AMD + ROCm", "", 2),
+   #  ("VINO", "3. Intel GPU/XPU + OpenVINO", "", 3),
 ]
 
 BASE_PACKAGES = [
+    "numpy",
     "ultralytics",
     "uvicorn",
     "fastapi",
     "pillow",
     "websockets",
+    "mhr",
+    "pytorch-lightning",
+    "pyrender",
+    "opencv-python",
+    "yacs",
+    "scikit-image",
+    "einops",
+    "timm",
+    "dill",
+    "pandas",
+    "rich",
+    "hydra-core",
+    "hydra-submitit-launcher",
+    "hydra-colorlog",
+    "pyrootutils",
+    "webdataset",
+    "chump",
+    "networkx==3.2.1",
+    "roma",
+    "joblib",
+    "seaborn",
+    "wandb",
+    "appdirs",
+    "appnope",
+    "ffmpeg",
+    "cython",
+    "jsonlines",
+    "pytest",
+    #"xtcocotools",
+    "loguru",
+    "optree",
+    "fvcore",
+    "black",
+    "pycocotools",
 ]
 
 BACKEND_PIP_ARGS = {
-    "CPU": [
-        "--index-url", "https://download.pytorch.org/whl/cpu",
-        "torch",
-        "torchvision",
-    ],
+    # not worth it at all
+    # "CPU": [
+    #     "--index-url", "https://download.pytorch.org/whl/cpu",
+    #     "torch",
+    #     "torchvision",
+    # ],
     "CUDA": [
         "--index-url", "https://download.pytorch.org/whl/cu130",
         "torch",
         "torchvision",
+        "numpy",
     ],
-    "ROCM": [
-        "--index-url", "https://download.pytorch.org/whl/rocm6.2",
-        "torch",
-        "torchvision",
-    ],
-    "VINO": [
-        "openvino",
-        "nncf",
-    ],
+    # maybe one day... when SAM3D supports it :(
+    # "ROCM": [
+    #     "--index-url", "https://download.pytorch.org/whl/rocm6.2",
+    #     "torch",
+    #     "torchvision",
+    # ],
+    # "VINO": [
+    #     "openvino",
+    #     "nncf",
+    # ],
 }
 
 
@@ -169,7 +208,7 @@ def _run_install_worker(install_type: str, pip_args: list[str], venv_dir: Path):
         env = build_venv_env(venv_dir)
         env["PYTHONUNBUFFERED"] = "1"
 
-        backend_cmd = [venv_python, "-m", "pip", "install", "--upgrade", "--progress-bar", "raw", *pip_args]
+        backend_cmd = [venv_python, "-m", "pip", "install", "--upgrade", "--progress-bar", "raw", "--no-build-isolation", *pip_args]
         rc = _run_pip_step(backend_cmd, env, f"{install_type}")
         if rc != 0:
             _install_queue.put(("error", f"backend install failed for {install_type} (exit code {rc})."))
@@ -182,6 +221,7 @@ def _run_install_worker(install_type: str, pip_args: list[str], venv_dir: Path):
                 "pip",
                 "install",
                 "--upgrade",
+                "--no-build-isolation",
                 "--progress-bar",
                 "raw",
                 "--index-url",
@@ -326,7 +366,6 @@ class FbtOpInstallDeps(Operator):
     def _finish(self, context):
         context.scene.FbtIsInstalling = False
         if self._timer is not None:
-            context.window_manager.event_timer_add
             context.window_manager.event_timer_remove(self._timer)
             self._timer = None
         _redraw_panels(context)
