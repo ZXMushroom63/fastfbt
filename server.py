@@ -19,7 +19,7 @@ from misc_models import get_openvino_model_path, load_yolo26, resolve_vino_devic
 import shutil
 import logging
 import json
-bpy_selected = "(none)"
+forward_packet = "{}"
 
 logging.getLogger("ultralytics").setLevel(logging.ERROR)
 
@@ -42,24 +42,27 @@ async def root():
 
 @app.websocket("/ipcpipe0")
 async def websocket_ipc(websocket: WebSocket):
-    global bpy_selected
+    global forward_packet
     await websocket.accept()
     while True:
-        packet = json.loads(await websocket.receive_text())
-        bpy_selected = packet['selected']
-        print(f"receiveddata: {bpy_selected}")
+        txt = None
+        try:
+            txt = await websocket.receive_text()
+        except Exception as e:
+            print(f"server receive failed: {e}")
+            await asyncio.sleep(1)
+            continue
+        forward_packet = txt
+        
+        #packet = json.loads()
 
 @app.websocket("/statepipe0")
 async def websocket_statesync(websocket: WebSocket):
-    global bpy_selected
+    global forward_packet
     await websocket.accept()
     while True:
         await asyncio.sleep(0.25)
-        await websocket.send_json(
-            {
-                "selected": bpy_selected,
-            }
-        )
+        await websocket.send_text(forward_packet)
 
 @app.websocket("/framepipe0")
 async def websocket_endpoint(websocket: WebSocket):

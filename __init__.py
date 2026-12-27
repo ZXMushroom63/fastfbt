@@ -43,6 +43,8 @@ import time
 import asyncio
 import ssl
 import json
+import traceback
+from pull_blender_data import get_state_base
 
 fbt_thread: subprocess.Popen | None = None
 _install_queue: queue.Queue[tuple[str, str]] = queue.Queue()
@@ -442,23 +444,22 @@ async def comms_loop():
     nossl.check_hostname = False
     nossl.verify_mode = ssl.CERT_NONE
     while not dead:
-        await asyncio.sleep(3)
+        await asyncio.sleep(4)
         try:
-            async with websockets.connect("wss://127.0.0.1:4545/ipcpipe0", ssl=nossl) as socket:
+            async with websockets.connect("wss://127.0.0.1:4545/ipcpipe0", ssl=nossl) as wsocket:
                 while not dead:
                     try:
-                        msg = await asyncio.wait_for(socket.recv(), timeout=0.25)
+                        msg = await asyncio.wait_for(wsocket.recv(), timeout=0.33)
                     except TimeoutError:
                         pass
                     except:
                         break
-                    await socket.send(json.dumps({
-                        "selected": bpy.context.selected_objects[0].name if (len(bpy.context.selected_objects) == 1 and bpy.context.selected_objects[0].type == "ARMATURE") else "(none)"
-                    }))
-        except websockets_base.WebSocketException:
+                    await wsocket.send(json.dumps(get_state_base()))
+        except ConnectionRefusedError:
             pass
         except Exception as e:
-            print(f"CLIENT ERROR: {e}")
+            print(f"{type(e).__name__} CLIENT ERROR: {e}")
+            print(traceback.format_exc())
             pass
 def _step_asyncio():
     global _loop, _task
@@ -504,9 +505,6 @@ def register():
     bpy.types.Scene.FbtInstallLog = bpy.props.StringProperty(default="")
     bpy.types.DOPESHEET_HT_header.prepend(draw_fbt_button)
     start_main_thread_comms()
-    if root.joinpath("fbtHw.txt").exists():
-        with open(root.joinpath("fbtHw.txt"), "r") as f:
-            bpy.context.scene.FbtEnumHardwareBackend = f.read().strip().upper()
 
 def unregister():
     global dead

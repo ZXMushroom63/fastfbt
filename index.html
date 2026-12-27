@@ -8,22 +8,23 @@
 </head>
 
 <body>
-    <h1>
+    <h2>
         gonna explode in a few seconds
-    </h1>
+    </h2>
     <span>currently selected: (none)</span>
     <video autoplay style="transform: scaleX(-1); width: 50vw; border: 2px solid red; display: none;"></video><br>
     <canvas style="transform: scaleX(-1); width: 50vw; border: 2px solid blue">
     </canvas>
     <script>
-        addEventListener("error", (e)=>alert(e.error));
+        //addEventListener("error", (e)=>alert(e.error));
         let dropcount = 0;
         const socket = new WebSocket("/framepipe0");
         const statesocket = new WebSocket("/statepipe0");
+        globalThis.last_rpacket = {};
 
         statesocket.addEventListener("message", (msg) => {
             const packet = JSON.parse(msg.data);
-            document.querySelector("span").innerText = `currently selected: ${packet.selected}`;
+            last_rpacket = packet;
         });
         const ctx = document.querySelector("canvas").getContext("2d");
         ctx.fillStyle = "rgb(0,255,0)";
@@ -50,14 +51,14 @@
                     k++;
                     if (k > 6) {
                         clearInterval(k);
-                        document.querySelector("h1").innerText = `disconnected from host`;
+                        document.querySelector("h2").innerText = `disconnected from host`;
                         return;
                     }
                     return;
                 }
                 if (queueing) {
                     dropcount++;
-                    document.querySelector("h1").innerText = `warning: ${dropcount} dropped frames`;
+                    document.querySelector("h2").innerText = `warning: ${dropcount} dropped frames`;
                     return;
                 }
                 queueing = true;
@@ -77,7 +78,7 @@
                         quality += 0.01;
                     }
                     quality = Math.max(0.1, Math.min(quality, 1.0));
-                    document.querySelector("h1").innerText = "buffer: " +  (socket.bufferedAmount / 1024 / 1024).toFixed(2) + "MiB, qual: " + quality.toFixed(2);
+                    document.querySelector("h2").innerText = "buffer: " +  (socket.bufferedAmount / 1024 / 1024).toFixed(2) + "MiB, qual: " + quality.toFixed(2);
                     socket.send(blob);
                     const spent = (performance.now() - start);
                     if (spent > (SENDRATEMS * 0.9)) {
