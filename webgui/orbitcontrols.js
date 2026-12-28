@@ -473,7 +473,7 @@
              * ```
              * @type {Object}
              */
-            this.mouseButtons = { LEFT: MOUSE.ROTATE, MIDDLE: MOUSE.DOLLY, RIGHT: MOUSE.PAN };
+            this.mouseButtons = { LEFT: MOUSE.LEFT, MIDDLE: MOUSE.MIDDLE, RIGHT: MOUSE.RIGHT };
 
             /**
              * This object contains references to the touch actions used by the controls.
@@ -1801,8 +1801,7 @@
         }
 
         switch (mouseAction) {
-
-            case MOUSE.DOLLY:
+            case MOUSE.LEFT:
 
                 if (this.enableZoom === false) return;
 
@@ -1812,7 +1811,7 @@
 
                 break;
 
-            case MOUSE.ROTATE:
+            case MOUSE.MIDDLE:
 
                 if (event.ctrlKey || event.metaKey || event.shiftKey) {
 
@@ -1834,7 +1833,7 @@
 
                 break;
 
-            case MOUSE.PAN:
+            case MOUSE.RIGHT:
 
                 if (event.ctrlKey || event.metaKey || event.shiftKey) {
 
