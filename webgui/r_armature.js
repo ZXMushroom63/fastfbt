@@ -59,7 +59,10 @@ function hash(o) {
     const light = new THREE.AmbientLight(0x303030);
     scene.add(light);
 
-    camera.position.z = 5;
+    camera.position.x = 2;
+    camera.position.z = 2;
+    camera.position.y = 2;
+    camera.lookAt(new THREE.Vector3(0, 0, 0));
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.update();
@@ -90,7 +93,7 @@ function hash(o) {
         const h = bone.head;
         const len = Math.sqrt(Math.pow(t[0] - h[0], 2) + Math.pow(t[1] - h[1], 2) + Math.pow(t[2] - h[2], 2));
         const geom = new THREE.ConeGeometry(Math.min(0.04, len / 3), len, 12);
-        const obj = new THREE.Mesh(geom, bone.selected ? selectedMat : (bone.is_root?rootMat:standardMat));
+        const obj = new THREE.Mesh(geom, bone.selected ? selectedMat : (bone.is_root ? rootMat : standardMat));
         const head = new THREE.Vector3(-h[0], h[2], h[1]);
         const tail = new THREE.Vector3(-t[0], t[2], t[1]);
         const dir = tail.clone().sub(head).normalize();
@@ -101,12 +104,14 @@ function hash(o) {
         armature_parts.push(obj);
         bone.children.forEach(buildBone);
     }
-    function destroyArmature() {
-        armature_parts.forEach(part => {
-            part.geometry.dispose();
+    function destroyArmature(alternate, keepGeo) {
+        (alternate || armature_parts).forEach(part => {
+            if (!keepGeo) {
+                part.geometry.dispose();
+            }
             scene.remove(part);
         });
-        armature_parts.splice(0, armature_parts.length);
+        (alternate || armature_parts).splice(0, (alternate || armature_parts).length);
     }
     statesocket.addEventListener("message", (msg) => {
         const packet = JSON.parse(msg.data);
@@ -129,6 +134,25 @@ function hash(o) {
             destroyArmature();
         }
     });
+    const side = 0.03;
+    const keypointGeo = new THREE.BoxGeometry(side, side, side);
+    const personParts = [];
+    const offset = new THREE.Vector3(0.0, 1, -1);
+    setInterval(() => {
+        latestPose.kpts_3d.forEach((person_keypoints, pIdx) => {
+            destroyArmature(personParts, true);
+            console.log(person_keypoints);
+            person_keypoints.forEach((kp, kpi) => {
+                if (latestPose.scores[pIdx][kpi] < 0.5) {
+                    return;
+                }
+                const outKeypoint = new THREE.Mesh(keypointGeo, standardMat);
+                outKeypoint.position.copy((new THREE.Vector3(-kp[0], kp[2], -kp[1])).add(offset));
+                scene.add(outKeypoint);
+                personParts.push(outKeypoint);
+            });
+        });
+    }, 1000 / 10);
 })();
 addEventListener("keydown", (e) => {
     if (e.key === "Enter") {

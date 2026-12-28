@@ -122,6 +122,7 @@ async def websocket_endpoint(websocket: WebSocket):
         results = rtm_model(img, single_person=True, bbox_thr=0.5)
         bboxes = results.get("bboxes")
         kpts_2d = results.get("keypoints_2d")
+        kpts_3d = results.get("keypoints_3d")
         scores = results.get("scores")
         frame_idx += 1
         render_timespend = time.perf_counter() - ft
@@ -129,6 +130,7 @@ async def websocket_endpoint(websocket: WebSocket):
         packet = {
             "bboxes": bboxes.tolist(),
             "kpts_2d": kpts_2d.tolist(),
+            "kpts_3d": kpts_3d.tolist(),
             "scores": scores.tolist(),
             "render_timespend": render_timespend - dec_timespend,
             "dec_timespend": dec_timespend,
@@ -142,7 +144,7 @@ async def websocket_endpoint(websocket: WebSocket):
 
 if __name__ == "__main__":
     #app.state.model, app.state.device = load_yolo26(backend)
-    app.state.rtm_model = RTMPose3DInference(model_size="l", device="cuda:0")
+    app.state.rtm_model = RTMPose3DInference(model_size="x", device="cuda:0")
     uvicorn.run(
         app,
         host="0.0.0.0",
