@@ -1,7 +1,8 @@
 # WEBCAM SETTINGS
 SENDRATEMS = 83.33
+RES_SCALE = 1.0
 
-# YOLO SETTINGS
+# YOLO SETTINGS - unused right now
 YOLO_USE_FLOAT16 = True
 YOLO_WEIGHTS = "yolo26m.pt" #standard yolo26 medium size
 # n - nano

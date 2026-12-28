@@ -1,8 +1,9 @@
 import time
 import threading
-from config import SENDRATEMS, YOLO_USE_FLOAT16, YOLO_WEIGHTS
+from config import SENDRATEMS, YOLO_USE_FLOAT16, YOLO_WEIGHTS, RES_SCALE
 from fastapi import FastAPI, WebSocket
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, FileResponse
+from fastapi.staticfiles import StaticFiles
 import uvicorn
 from pathlib import Path
 from ultralytics import YOLO
@@ -58,8 +59,11 @@ with open(directory.joinpath("fbtHw.txt"), "r") as f:
 
 @app.get("/", response_class=HTMLResponse)
 async def root():
-    with open(directory.joinpath("index.html"), "r") as f:
-        return f.read().replace("SENDRATEMS", str(SENDRATEMS))
+    with open(directory.joinpath("webgui").joinpath("index.html"), "r") as f:
+        return f.read().replace("SENDRATEMS", str(SENDRATEMS)).replace("RES_SCALE", str(RES_SCALE))
+
+
+app.mount("/static", StaticFiles(directory="webgui"), name="webgui")
 
 
 @app.websocket("/ipcpipe0")
@@ -105,16 +109,6 @@ async def websocket_endpoint(websocket: WebSocket):
     #device = websocket.app.state.device
     rtm_model = websocket.app.state.rtm_model
 
-    crops_dir = Path(directory).joinpath("crops")
-    try:
-        shutil.rmtree(crops_dir)
-    except:
-        pass
-    try:
-        os.mkdir(crops_dir)
-    except:
-        pass
-
     box_filter = None
     smoothed_box = None
     dt = float(SENDRATEMS) / 1000.0
@@ -147,14 +141,6 @@ async def websocket_endpoint(websocket: WebSocket):
 
 
 if __name__ == "__main__":
-    try:
-        shutil.rmtree(directory.joinpath("crops"))
-    except:
-        pass
-    try:
-        os.mkdir(directory.joinpath("crops"))
-    except:
-        pass
     #app.state.model, app.state.device = load_yolo26(backend)
     app.state.rtm_model = RTMPose3DInference(model_size="l", device="cuda:0")
     uvicorn.run(
