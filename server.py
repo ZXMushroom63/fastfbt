@@ -1,11 +1,16 @@
 import time
 import threading
-from config import SENDRATEMS, USE_FLOAT16, YOLO_WEIGHTS
+from config import SENDRATEMS, YOLO_USE_FLOAT16, YOLO_WEIGHTS
 from fastapi import FastAPI, WebSocket
 from fastapi.responses import HTMLResponse
 import uvicorn
 from pathlib import Path
 from ultralytics import YOLO
+import os
+import warnings
+os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
+os.environ.setdefault("PYTHONWARNINGS", "ignore")
+warnings.filterwarnings("ignore")
 import torch
 import io
 from PIL import Image
@@ -31,7 +36,7 @@ app.state.active_conn_id = None
 directory = Path(__file__).resolve().parent
 
 #xtcocotools shim for rtmpose3d
-sys.path.insert(0, directory.joinpath("lib2"))
+sys.path.insert(0, str(directory.joinpath("lib2").absolute()))
 import xtcocotools
 print("Loading RTMPose3D...")
 import rtmpose3d
@@ -107,13 +112,14 @@ async def websocket_endpoint(websocket: WebSocket):
         image_bytes = await websocket.receive_bytes()
         try:
             img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
-
+            st_time = time.perf_counter()
             results = model.predict(
                 img,
                 device=device,
                 verbose=False,
-                half=USE_FLOAT16,
+                half=YOLO_USE_FLOAT16,
             )
+            print(f"YOLO26 spend: {(time.perf_counter()-st_time):2f}")
             result = results[0]
 
             boxes_xyxy = []

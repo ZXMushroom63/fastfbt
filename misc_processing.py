@@ -1,4 +1,3 @@
-from config import SENDRATEMS, USE_FLOAT16, YOLO_WEIGHTS
 from pathlib import Path
 from ultralytics import YOLO
 import torch

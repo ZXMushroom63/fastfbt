@@ -64,6 +64,9 @@ ENUM_BACKENDS = [
 ]
 
 BASE_PACKAGES = [
+    "fastapi",
+    "uvicorn",
+    "websockets",
     "numpy",
     "ultralytics",
     "pillow",
@@ -245,6 +248,15 @@ def _run_install_worker(install_type: str, pip_args: list[str], venv_dir: Path):
             "--no-deps",
             "--no-build-isolation",
             "rtmpose3d @ git+https://github.com/b-arac/rtmpose3d.git",
+        ])
+        subprocess.run([
+            venv_python,
+            "-m",
+            "pip",
+            "install",
+            "--no-deps",
+            "--force-reinstall",
+            "setuptools<82",
         ])
     
         _install_queue.put(("done", f"install succeeded for  {install_type} backend"))
