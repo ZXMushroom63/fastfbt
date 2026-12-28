@@ -31,16 +31,12 @@
             const MAX_BUFFERED_BYTES = 512 * 1024;
 
             const socket = new WebSocket("/framepipe0");
-            const statesocket = new WebSocket("/statepipe0");
 
             let latestPose = null;
-            let last_rpacket = null;
             let inFlight = 0;
             let quality = 0.75;
 
-            statesocket.addEventListener("message", (msg) => {
-                last_rpacket = JSON.parse(msg.data);
-            });
+            
             let framec = 0;
             setInterval(() => {
                 status_message = `recv GPU frames: ${framec} (target is ${Math.round(1000 / SENDRATEMS)})`;

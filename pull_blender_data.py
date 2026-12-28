@@ -1,14 +1,15 @@
 import bpy
 def vec3_2list(v):
     return [v.x, v.y, v.z]
-def process_bone(bone, selected_ids):
+def process_bone(bone, selected_ids, is_root = True):
     return {
         "name": bone.name,
         "basename": bone.basename,
         "selected": bone.name in selected_ids,
+        "is_root": is_root,
         "tail": vec3_2list(bone.tail_local),
         "head": vec3_2list(bone.head_local),
-        "children": [process_bone(child, selected_ids) for child in bone.children]
+        "children": [process_bone(child, selected_ids, is_root=False) for child in bone.children]
     }
 
 #yes, i know recursion every 0.33s is inefficient, i just don't care right now. go get more cpu cores

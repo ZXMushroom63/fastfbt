@@ -27,3 +27,14 @@ html,body {
     height: 100vh;
     background: darkslategray;
 }
+
+#armature-overlay {
+    z-index: 2;
+    position: absolute;
+    pointer-events: none;
+    user-select: none;
+    color: white;
+    top: 0px;
+    left: 0px;
+    font-family: sans-serif;
+}

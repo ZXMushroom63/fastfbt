@@ -1,3 +1,19 @@
+const cyrb53 = function (str, seed = 0) {
+    let h1 = 0xdeadbeef ^ seed, h2 = 0x41c6ce57 ^ seed;
+    for (let i = 0, ch; i < str.length; i++) {
+        ch = str.charCodeAt(i);
+        h1 = Math.imul(h1 ^ ch, 2654435761);
+        h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507);
+    h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507);
+    h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+};
+function hash(o) {
+    return cyrb53(JSON.stringify(o));
+}
 (function armatureIIFE() {
     const container = document.querySelector("#r_armature");
     const scene = new THREE.Scene();
@@ -10,16 +26,24 @@
     renderer.setSize(window.innerWidth, window.innerHeight);
     container.appendChild(renderer.domElement);
 
-    const geometry = new THREE.BoxGeometry(1, 1, 1);
-    const material = new THREE.MeshPhongMaterial({ color: 0xffffff });
-    const cube = new THREE.Mesh(geometry, material);
-    scene.add(cube);
+    const textOverlay = document.createElement("span");
+    textOverlay.id = "armature-overlay";
+    textOverlay.innerText = "Armature Remapper";
+    container.appendChild(textOverlay);
+
+    const rootMat = new THREE.MeshPhongMaterial({ color: 0xff2222, flatShading: true });
+    const standardMat = new THREE.MeshPhongMaterial({ color: 0xffffff, flatShading: true });
+    const selectedMat = new THREE.MeshBasicMaterial({ color: 0xdd9944, flatShading: true, wireframe: true });
+    const activeMat = new THREE.MeshBasicMaterial({ color: 0x33ffff, flatShading: true, wireframe: true });
+
+    //const testcube = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), standardMat);
+    //scene.add(testcube);
 
     const gridHelper = new THREE.GridHelper(10, 100, 0x444444, 0x222222);
     scene.add(gridHelper);
 
     const axisHelper = new THREE.AxisHelper(10);
-    axisHelper.position.y = 1e-3
+    axisHelper.position.y = 1e-3;
     scene.add(axisHelper);
 
     const directionalLight = new THREE.DirectionalLight(0xffffff, 0.75);
@@ -32,19 +56,19 @@
     directionalLight2.target.position.set(0, 0, 0);
     scene.add(directionalLight2);
 
-    const light = new THREE.AmbientLight( 0x303030 );
-    scene.add( light );
+    const light = new THREE.AmbientLight(0x303030);
+    scene.add(light);
 
     camera.position.z = 5;
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.update();
     controls.enableDamping = true;
-    controls.enablePan = false;
+    //controls.enablePan = false;
     controls.dampingFactor = 0.17;
     this.zoomSpeed = 10.0;
     controls.autoRotate = false;
-    controls.mouseButtons = { LEFT: THREE.MOUSE.MIDDLE, MIDDLE: THREE.MOUSE.LEFT, RIGHT: THREE.MOUSE.LEFT };
+    controls.mouseButtons = { LEFT: THREE.MOUSE.MIDDLE, MIDDLE: THREE.MOUSE.LEFT, RIGHT: THREE.MOUSE.RIGHT };
 
     function animate() {
         controls.update(1 / 60);
@@ -55,6 +79,55 @@
     addEventListener("resize", () => {
         renderer.setSize(window.innerWidth, window.innerHeight);
         camera.aspect = window.innerWidth / window.innerHeight;
+    });
+
+    const statesocket = new WebSocket("/statepipe0");
+    let prevHash = -1;
+    const armature_parts = [];
+    function buildBone(bone) {
+        // blender is z-up, three.js is y-up
+        const t = bone.tail;
+        const h = bone.head;
+        const len = Math.sqrt(Math.pow(t[0] - h[0], 2) + Math.pow(t[1] - h[1], 2) + Math.pow(t[2] - h[2], 2));
+        const geom = new THREE.ConeGeometry(Math.min(0.04, len / 3), len, 12);
+        const obj = new THREE.Mesh(geom, bone.selected ? selectedMat : (bone.is_root?rootMat:standardMat));
+        const head = new THREE.Vector3(-h[0], h[2], h[1]);
+        const tail = new THREE.Vector3(-t[0], t[2], t[1]);
+        const dir = tail.clone().sub(head).normalize();
+        const localForward = new THREE.Vector3(0, 1, 0);
+        obj.quaternion.setFromUnitVectors(localForward, dir);
+        obj.position.copy(head.clone().add(tail.clone().sub(head).multiplyScalar(0.5)));
+        scene.add(obj);
+        armature_parts.push(obj);
+        bone.children.forEach(buildBone);
+    }
+    function destroyArmature() {
+        armature_parts.forEach(part => {
+            part.geometry.dispose();
+            scene.remove(part);
+        });
+        armature_parts.splice(0, armature_parts.length);
+    }
+    statesocket.addEventListener("message", (msg) => {
+        const packet = JSON.parse(msg.data);
+        globalThis.last_rpacket = packet;
+
+        textOverlay.innerText = "Armature Remapper\n" +
+            `Selected armature: ${packet.has_armature ? packet.armature_name : "[none selected]"}\n` +
+            `Root bones=[${packet.has_armature ? Object.keys(packet.roots).join(",") : "N/A"}]\n`;
+        const newHash = hash(packet);
+        if (packet.has_armature && newHash !== prevHash) {
+            destroyArmature();
+            prevHash = newHash;
+            // build an armature rig ig
+            Object.values(packet.roots).forEach(root => {
+                buildBone(root);
+            });
+        } else if (!packet.has_armature) {
+            //kill armature tagged objects
+            prevHash = -1;
+            destroyArmature();
+        }
     });
 })();
 addEventListener("keydown", (e) => {
