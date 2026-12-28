@@ -1,7 +1,7 @@
 # fastfbt
 work in progress, don't expect anything yet!
 
-blender addon for CUDA on windows+linux that uses YOLO26+SAM3D-Body to inject webcam streams directly into keyframes. realtime not supported due to my hardware being physically not capable
+blender addon for CUDA on windows+linux that uses YOLO26+(tbd) to inject webcam streams directly into keyframes. realtime not supported due to my hardware being physically not capable
 
 planned supported features (base):
 - [ ] customiseable countdown before recording

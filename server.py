@@ -19,6 +19,7 @@ from misc_models import get_openvino_model_path, load_yolo26, resolve_vino_devic
 import shutil
 import logging
 import json
+import sys
 forward_packet = "{}"
 
 logging.getLogger("ultralytics").setLevel(logging.ERROR)
@@ -28,6 +29,13 @@ app.state.active_ws = None
 app.state.active_conn_id = None
 
 directory = Path(__file__).resolve().parent
+
+#xtcocotools shim for rtmpose3d
+sys.path.append(directory.joinpath("lib2"))
+import xtcocotools
+print("Loading RTMPose3D...")
+import rtmpose3d
+print("done!")
 
 backend = "CPU"
 with open(directory.joinpath("fbtHw.txt"), "r") as f:

@@ -10,13 +10,13 @@ from one_euro import OneEuroFilter
 import asyncio
 import os
 
-def crop_square_for_pymafx(
+def crop_square(
     img: Image.Image,
     box_xyxy: list[float] | tuple[float, float, float, float] | None,
-    target_size: int | None = 224,
-    pad_scale: float = 1.0,
     fill_color: tuple[int, int, int] = (0, 0, 0),
-) -> tuple[Image.Image | None, Image.Image | None]:
+):
+    target_size = 512
+    pad_scale = 1.0
     if box_xyxy is None:
         return None, None
 
@@ -110,11 +110,9 @@ def merge_person_boxes(
 
 
 def background_cropsave(img, final_box, crops_dir, frame_idx):
-    raw_square, _resized_crop = crop_square_for_pymafx(
+    raw_square, _resized_crop = crop_square(
         img,
-        final_box,
-        target_size=224,
-        pad_scale=1.0,
+        final_box
     )
     if raw_square is not None:
         crop_file = crops_dir / f"croppedhuman_{frame_idx:06d}.png"

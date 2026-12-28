@@ -28,6 +28,7 @@ bl_info = {
 
 import sys
 from pathlib import Path
+
 root = Path(__file__).resolve().parent
 sys.path.append(str(root.absolute()))
 
@@ -43,7 +44,10 @@ import time
 import asyncio
 import ssl
 import json
+import tarfile
 import traceback
+import shutil
+import re
 from pull_blender_data import get_state_base
 
 fbt_thread: subprocess.Popen | None = None
@@ -53,90 +57,57 @@ _install_proc: subprocess.Popen | None = None
 dead = False
 
 ENUM_BACKENDS = [
-    
     ("CUDA", "1. NVidia + CUDA", "", 0),
-   #  ("CPU", "0. CPU", "", 1),
-   #  ("ROCM", "2. AMD + ROCm", "", 2),
-   #  ("VINO", "3. Intel GPU/XPU + OpenVINO", "", 3),
+    #  ("CPU", "0. CPU", "", 1),
+    #  ("ROCM", "2. AMD + ROCm", "", 2),
+    #  ("VINO", "3. Intel GPU/XPU + OpenVINO", "", 3),
 ]
 
 BASE_PACKAGES = [
     "numpy",
     "ultralytics",
-    "uvicorn",
-    "fastapi",
     "pillow",
-    "websockets",
-    "mhr",
-    "pytorch-lightning",
-    "pyrender",
     "opencv-python",
-    "yacs",
-    "scikit-image",
-    "einops",
-    "timm",
-    "dill",
-    "pandas",
-    "rich",
-    "hydra-core",
-    "hydra-submitit-launcher",
-    "hydra-colorlog",
-    "pyrootutils",
-    "webdataset",
-    "chump",
-    "networkx==3.2.1",
-    "roma",
-    "joblib",
-    "seaborn",
-    "wandb",
-    "appdirs",
-    "appnope",
-    "ffmpeg",
-    "cython",
-    "jsonlines",
-    "pytest",
-    #"xtcocotools",
-    "loguru",
-    "optree",
-    "fvcore",
-    "black",
-    "pycocotools",
+    "json_tricks",
+    "scipy",
+    "chumpy",
+    "matplotlib",
+    "munkres",
+    "mmengine>=0.7.0",
+    "mmdet>=3.0.0",
 ]
 
 BACKEND_PIP_ARGS = {
-    # not worth it at all
-    # "CPU": [
-    #     "--index-url", "https://download.pytorch.org/whl/cpu",
-    #     "torch",
-    #     "torchvision",
-    # ],
     "CUDA": [
-        "--index-url", "https://download.pytorch.org/whl/cu130",
-        "torch",
+        "--index-url",
+        "https://download.pytorch.org/whl/cu130",
+        "torch==2.13.0",
         "torchvision",
         "numpy",
+        "tqdm",
+        "--extra-index-url",
+        "https://miropsota.github.io/torch_packages_builder/",
+        "--extra-index-url",
+        "https://pypi.org/simple",
+        "mmcv==2.2.0+a8073c7pt2.13.0cu130"
     ],
-    # maybe one day... when SAM3D supports it :(
-    # "ROCM": [
-    #     "--index-url", "https://download.pytorch.org/whl/rocm6.2",
-    #     "torch",
-    #     "torchvision",
-    # ],
-    # "VINO": [
-    #     "openvino",
-    #     "nncf",
-    # ],
 }
 
 
 def get_venv_dir(backend: str | None = None) -> Path:
     selected = backend or bpy.context.scene.FbtEnumHardwareBackend
-    return Path(bpy.utils.user_resource("DATAFILES")) / "fastfbt" / f"venv_{selected.lower()}"
+    return (
+        Path(bpy.utils.user_resource("DATAFILES"))
+        / "fastfbt"
+        / f"venv_{selected.lower()}"
+    )
+
 
 def get_venv_python(venv_dir: Path) -> Path:
     if os.name == "nt":
         return venv_dir / "Scripts" / "python.exe"
     return venv_dir / "bin" / "python"
+
 
 def ensure_venv(venv_dir: Path) -> Path:
     venv_python = get_venv_python(venv_dir)
@@ -152,7 +123,9 @@ def build_venv_env(venv_dir: Path) -> dict[str, str]:
     env["VIRTUAL_ENV"] = str(venv_dir)
     env.pop("PYTHONHOME", None)
     current_path = env.get("PATH", "")
-    env["PATH"] = f"{scripts_dir}{os.pathsep}{current_path}" if current_path else str(scripts_dir)
+    env["PATH"] = (
+        f"{scripts_dir}{os.pathsep}{current_path}" if current_path else str(scripts_dir)
+    )
     return env
 
 
@@ -162,6 +135,7 @@ def _drain_queue_now():
             _install_queue.get_nowait()
         except queue.Empty:
             break
+
 
 def format_pip_progress(line, label):
     parts = line.strip().split()
@@ -174,6 +148,7 @@ def format_pip_progress(line, label):
         return f"0.0% ({dl_mib:.1f} MiB) [{label}]"
     pct = (downloaded / total) * 100.0
     return f"{pct:.1f}% ({dl_mib:.1f} MiB) [{label}]"
+
 
 def _run_pip_step(cmd: list[str], env: dict[str, str], step_label: str) -> int:
     global _install_proc
@@ -210,36 +185,106 @@ def _run_install_worker(install_type: str, pip_args: list[str], venv_dir: Path):
         env = build_venv_env(venv_dir)
         env["PYTHONUNBUFFERED"] = "1"
 
-        backend_cmd = [venv_python, "-m", "pip", "install", "--upgrade", "--progress-bar", "raw", "--no-build-isolation", *pip_args]
+        backend_cmd = [
+            venv_python,
+            "-m",
+            "pip",
+            "install",
+            "--upgrade",
+            "--progress-bar",
+            "raw",
+            "--no-build-isolation",
+            *pip_args,
+        ]
         rc = _run_pip_step(backend_cmd, env, f"{install_type}")
         if rc != 0:
-            _install_queue.put(("error", f"backend install failed for {install_type} (exit code {rc})."))
+            _install_queue.put(
+                (
+                    "error",
+                    f"backend install failed for {install_type} (exit code {rc}).",
+                )
+            )
             return
+        
+        subprocess.run([
+            venv_python,
+            "-m",
+            "pip",
+            "install",
+            "--no-deps",
+            "--no-build-isolation",
+            "mmpose>=1.0.0"
+        ])
 
-        if BASE_PACKAGES:
-            base_cmd = [
-                venv_python,
-                "-m",
-                "pip",
-                "install",
-                "--upgrade",
-                "--no-build-isolation",
-                "--progress-bar",
-                "raw",
-                "--index-url",
-                "https://pypi.org/simple",
-                *BASE_PACKAGES,
-            ]
-            rc = _run_pip_step(base_cmd, env, "BASE_PACKAGES")
-            if rc != 0:
-                _install_queue.put(("error", f"Base packages install failed for {install_type} (exit code {rc})."))
-                return
+        # _install_queue.put(("log", "installing patched mmcv..."))
+        # _install_proc = subprocess.Popen(
+        #     [
+        #         venv_python,
+        #         "-m",
+        #         "pip",
+        #         "install",
+        #         "--no-build-isolation",
+        #         #"--no-deps",
+        #         "--progress-bar",
+        #         "raw",
+        #         str(mmcv_inner),
+        #     ],
+        #     cwd=str(mmcv_inner),
+        #     env=env,
+        #     stdout=subprocess.PIPE,
+        #     stderr=subprocess.STDOUT,
+        #     text=True,
+        # )
+        # try:
+        #     assert _install_proc.stdout is not None
+        #     for line in _install_proc.stdout:
+        #         print(line.rstrip())
+        #         _install_queue.put(("log", line.rstrip()))
+        #     rc = _install_proc.wait()
+        # finally:
+        #     _install_proc = None
 
-        _install_queue.put(("done", f"Install succeeded for  {install_type} backend"))
+        # if rc != 0:
+        #     _install_queue.put(("error", f"Patched mmcv install failed (exit code {rc})."))
+        #     return
+
+        base_cmd = [
+            venv_python,
+            "-m",
+            "pip",
+            "install",
+            "--upgrade",
+            "--no-build-isolation",
+            "--progress-bar",
+            "raw",
+            "--index-url",
+            "https://pypi.org/simple",
+            *BASE_PACKAGES,
+        ]
+        rc = _run_pip_step(base_cmd, env, "BASE_PACKAGES")
+        if rc != 0:
+            _install_queue.put(
+                (
+                    "error",
+                    f"base packages install failed for {install_type} (exit code {rc}).",
+                )
+            )
+            return
+        subprocess.run([
+            venv_python,
+            "-m",
+            "pip",
+            "install",
+            "--no-deps",
+            "--no-build-isolation",
+            "rtmpose3d @ git+https://github.com/b-arac/rtmpose3d.git",
+        ])
+    
+        _install_queue.put(("done", f"install succeeded for  {install_type} backend"))
     except Exception as exc:
         _install_proc = None
-        print(f"fastfbt install error ({install_type}): {exc}")
-        _install_queue.put(("error", f"Install error: {exc}"))
+        print(f"install error ({install_type}): {exc}")
+        _install_queue.put(("error", f"install error: {exc}"))
 
 
 def start_server():
@@ -266,6 +311,7 @@ def start_server():
         print(e)
         return str(e)
     return "server will at some point start @ https://127.0.0.1:4545"
+
 
 def kill_server():
     global fbt_thread
@@ -372,18 +418,21 @@ class FbtOpInstallDeps(Operator):
             self._timer = None
         _redraw_panels(context)
 
+
 class FbtBeginSession(bpy.types.Operator):
     bl_idname = "fbt.begin"
     bl_label = "Start FBT"
 
     def execute(self, context):
-        self.report({'INFO'}, "not implemented")
-        return {'FINISHED'}
+        self.report({"INFO"}, "not implemented")
+        return {"FINISHED"}
+
 
 def draw_fbt_button(self, context):
     layout = self.layout
     row = layout.row(align=True)
-    row.operator("fbt.begin", text="", icon='KEYTYPE_EXTREME_VEC')
+    row.operator("fbt.begin", text="", icon="KEYTYPE_EXTREME_VEC")
+
 
 class FbtOpStartSvc(Operator):
     bl_idname = "fbt.startsvc"
@@ -435,9 +484,12 @@ class FbtRunnerPanel(Panel):
         row.operator("fbt.startsvc")
         row.operator("fbt.stopsvc")
 
+
 _loop = None
 _task = None
-#i hate python so much. how do you make a language worse than javascript
+
+
+# i hate python so much. how do you make a language worse than javascript
 async def comms_loop():
     global dead
     nossl = ssl.create_default_context()
@@ -446,7 +498,9 @@ async def comms_loop():
     while not dead:
         await asyncio.sleep(4)
         try:
-            async with websockets.connect("wss://127.0.0.1:4545/ipcpipe0", ssl=nossl) as wsocket:
+            async with websockets.connect(
+                "wss://127.0.0.1:4545/ipcpipe0", ssl=nossl
+            ) as wsocket:
                 while not dead:
                     try:
                         msg = await asyncio.wait_for(wsocket.recv(), timeout=0.33)
@@ -461,6 +515,8 @@ async def comms_loop():
             print(f"{type(e).__name__} CLIENT ERROR: {e}")
             print(traceback.format_exc())
             pass
+
+
 def _step_asyncio():
     global _loop, _task
     if dead or _loop is None:
@@ -470,6 +526,8 @@ def _step_asyncio():
     if _task is not None and _task.done():
         return None
     return 0.05
+
+
 def start_main_thread_comms():
     global _loop, _task
     if _loop is None or _loop.is_closed():
@@ -479,6 +537,8 @@ def start_main_thread_comms():
         _task = _loop.create_task(comms_loop())
     if not bpy.app.timers.is_registered(_step_asyncio):
         bpy.app.timers.register(_step_asyncio, persistent=True)
+
+
 def stop_main_thread_comms():
     global _loop, _task
     if bpy.app.timers.is_registered(_step_asyncio):
@@ -493,6 +553,7 @@ def stop_main_thread_comms():
     _loop = None
     _task = None
 
+
 def register():
     bpy.utils.register_class(FbtRunnerPanel)
     bpy.utils.register_class(FbtOpStartSvc)
@@ -506,6 +567,7 @@ def register():
     bpy.types.DOPESHEET_HT_header.prepend(draw_fbt_button)
     start_main_thread_comms()
 
+
 def unregister():
     global dead
     bpy.types.DOPESHEET_HT_header.remove(draw_fbt_button)
@@ -518,7 +580,7 @@ def unregister():
     del bpy.types.Scene.FbtIsInstalling
     del bpy.types.Scene.FbtInstallStatus
     del bpy.types.Scene.FbtInstallLog
-    
+
     kill_server()
     dead = True
     stop_main_thread_comms()

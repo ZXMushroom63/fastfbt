@@ -1,0 +1,14 @@
+this is a random shim for xtcocotools i found
+
+tldr; xtcocotools is unmaintained and broken on new python versions, like mmpose
+unlike mmpose, no generous community contributor (miropsota) hosts patched builds
+
+so, a semi-complete pure python shim is used instead for compatability
+
+building xtcocotools from source is not good, since either:
+- i host a wheel index spanning multiple py versions for windows and linux
+- i bundle wheels for multiple py versions for windows and linux
+- i download, patch, and compile from source in install, which prerequisites
+  - gcc
+  - msvc
+  - hoping that i don't need to fix it again for future versions
