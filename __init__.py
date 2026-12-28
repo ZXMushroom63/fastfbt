@@ -205,48 +205,6 @@ def _run_install_worker(install_type: str, pip_args: list[str], venv_dir: Path):
                 )
             )
             return
-        
-        subprocess.run([
-            venv_python,
-            "-m",
-            "pip",
-            "install",
-            "--no-deps",
-            "--no-build-isolation",
-            "mmpose>=1.0.0"
-        ])
-
-        # _install_queue.put(("log", "installing patched mmcv..."))
-        # _install_proc = subprocess.Popen(
-        #     [
-        #         venv_python,
-        #         "-m",
-        #         "pip",
-        #         "install",
-        #         "--no-build-isolation",
-        #         #"--no-deps",
-        #         "--progress-bar",
-        #         "raw",
-        #         str(mmcv_inner),
-        #     ],
-        #     cwd=str(mmcv_inner),
-        #     env=env,
-        #     stdout=subprocess.PIPE,
-        #     stderr=subprocess.STDOUT,
-        #     text=True,
-        # )
-        # try:
-        #     assert _install_proc.stdout is not None
-        #     for line in _install_proc.stdout:
-        #         print(line.rstrip())
-        #         _install_queue.put(("log", line.rstrip()))
-        #     rc = _install_proc.wait()
-        # finally:
-        #     _install_proc = None
-
-        # if rc != 0:
-        #     _install_queue.put(("error", f"Patched mmcv install failed (exit code {rc})."))
-        #     return
 
         base_cmd = [
             venv_python,
@@ -270,6 +228,15 @@ def _run_install_worker(install_type: str, pip_args: list[str], venv_dir: Path):
                 )
             )
             return
+        subprocess.run([
+            venv_python,
+            "-m",
+            "pip",
+            "install",
+            "--no-deps",
+            "--no-build-isolation",
+            "mmpose>=1.0.0"
+        ])
         subprocess.run([
             venv_python,
             "-m",
