@@ -5,6 +5,7 @@ html,body {
     color: white
 }
 #rendering {
+    z-index: 0;
     transform: translateX(calc(50vw - 50%));
     height: 100vh;
     top: 0px;
@@ -14,4 +15,15 @@ html,body {
     pointer-events: none;
     user-select: none;
     box-shadow: rgba(255,255,255,0.2) 0px 0px 24px 0px;
+}
+
+#r_armature {
+    display: none;
+    position: fixed;
+    left: 0px;
+    top: 0px;
+    z-index: 1;
+    width: 100vw;
+    height: 100vh;
+    background: darkslategray;
 }

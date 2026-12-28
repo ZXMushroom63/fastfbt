@@ -12,6 +12,11 @@
     <video autoplay style="transform: scaleX(-1); width: 50vw; border: 2px solid red; display: none;"></video><br>
     <canvas id="rendering">
     </canvas>
+    <div id="r_armature"></div>
+    <script src="/static/synthetic_modmenus.js"></script>
+    <script src="/static/three.js"></script>
+    <script src="/static/orbitcontrols.js"></script>
+    <script src="/static/r_armature.js"></script>
     <script>
         let status_message = "";
         (async function main() {
@@ -88,6 +93,9 @@
             }
             let lastuptime = Date.now();
             setInterval(() => {
+                if (location.search.includes("nopipe")) {
+                    return;
+                }
                 if (socket.readyState !== socket.OPEN) {
                     if ((Date.now() - lastuptime) > 1500) {
                         status_message = "err: disconnected from host";
