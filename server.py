@@ -8,6 +8,7 @@ from pathlib import Path
 from ultralytics import YOLO
 import os
 import warnings
+
 os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
 os.environ.setdefault("PYTHONWARNINGS", "ignore")
 warnings.filterwarnings("ignore")
@@ -25,9 +26,14 @@ import shutil
 import logging
 import json
 import sys
+import traceback
+
 forward_packet = "{}"
 
 logging.getLogger("ultralytics").setLevel(logging.ERROR)
+logging.getLogger("rtmpose3d").setLevel(logging.WARNING)
+logging.getLogger("mmengine").setLevel(logging.WARNING)
+logging.getLogger("mmpose").setLevel(logging.WARNING)
 
 app = FastAPI()
 app.state.active_ws = None
@@ -35,11 +41,13 @@ app.state.active_conn_id = None
 
 directory = Path(__file__).resolve().parent
 
-#xtcocotools shim for rtmpose3d
+# xtcocotools shim for rtmpose3d
 sys.path.insert(0, str(directory.joinpath("lib2").absolute()))
 import xtcocotools
+
 print("Loading RTMPose3D...")
-import rtmpose3d
+from rtmpose3d import RTMPose3DInference #todo: switch to transformer api isntead of legacy
+import cv2
 print("done!")
 
 backend = "CPU"
@@ -52,6 +60,7 @@ with open(directory.joinpath("fbtHw.txt"), "r") as f:
 async def root():
     with open(directory.joinpath("index.html"), "r") as f:
         return f.read().replace("SENDRATEMS", str(SENDRATEMS))
+
 
 @app.websocket("/ipcpipe0")
 async def websocket_ipc(websocket: WebSocket):
@@ -66,8 +75,9 @@ async def websocket_ipc(websocket: WebSocket):
             await asyncio.sleep(1)
             continue
         forward_packet = txt
-        
-        #packet = json.loads()
+
+        # packet = json.loads()
+
 
 @app.websocket("/statepipe0")
 async def websocket_statesync(websocket: WebSocket):
@@ -76,6 +86,7 @@ async def websocket_statesync(websocket: WebSocket):
     while True:
         await asyncio.sleep(0.25)
         await websocket.send_text(forward_packet)
+
 
 @app.websocket("/framepipe0")
 async def websocket_endpoint(websocket: WebSocket):
@@ -90,8 +101,9 @@ async def websocket_endpoint(websocket: WebSocket):
         except Exception:
             pass
 
-    model = websocket.app.state.model
-    device = websocket.app.state.device
+    #model = websocket.app.state.model
+    #device = websocket.app.state.device
+    rtm_model = websocket.app.state.rtm_model
 
     crops_dir = Path(directory).joinpath("crops")
     try:
@@ -109,81 +121,29 @@ async def websocket_endpoint(websocket: WebSocket):
     frame_idx = 0
 
     while True:
-        image_bytes = await websocket.receive_bytes()
-        try:
-            img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
-            st_time = time.perf_counter()
-            results = model.predict(
-                img,
-                device=device,
-                verbose=False,
-                half=YOLO_USE_FLOAT16,
-            )
-            print(f"YOLO26 spend: {(time.perf_counter()-st_time):2f}")
-            result = results[0]
+        ft = time.perf_counter()
+        image_bytes = np.asarray(bytearray(await websocket.receive_bytes()), dtype="uint8")
+        img = cv2.imdecode(image_bytes, cv2.IMREAD_COLOR)
+        dec_timespend = time.perf_counter() - ft
+        results = rtm_model(img, single_person=True, bbox_thr=0.5)
+        bboxes = results.get("bboxes")
+        kpts_2d = results.get("keypoints_2d")
+        scores = results.get("scores")
+        frame_idx += 1
+        render_timespend = time.perf_counter() - ft
 
-            boxes_xyxy = []
-            boxes_conf = []
-            if result.boxes is not None and len(result.boxes) > 0:
-                names = getattr(result, "names", None) or {}
-                cls_tensor = result.boxes.cls
-                xyxy_tensor = result.boxes.xyxy
-                conf_tensor = result.boxes.conf
-
-                for idx in range(len(result.boxes)):
-                    cls_id = int(cls_tensor[idx].item())
-                    label = names.get(cls_id, "")
-                    if label == "person" or (not label and cls_id == 0):
-                        boxes_xyxy.append(
-                            [round(v, 2) for v in xyxy_tensor[idx].tolist()]
-                        )
-                        boxes_conf.append(round(float(conf_tensor[idx].item()), 4))
-
-            merged_box, merged_conf = merge_person_boxes(
-                boxes_xyxy,
-                boxes_conf,
-                min_conf=0.25,
-                expand=0.15,
-            )
-
-            final_box = None
-            if merged_box is not None:
-                raw_arr = np.asarray(merged_box, dtype=np.float64)
-                conf_weight = float(np.clip(merged_conf, 0.05, 1.0))
-                dyn_min_cutoff = 0.4 + 1.2 * conf_weight
-
-                if box_filter is None:
-                    box_filter = OneEuroFilter(
-                        raw_arr,
-                        dx0=np.zeros_like(raw_arr),
-                        min_cutoff=dyn_min_cutoff,
-                        beta=0.02,
-                        d_cutoff=1.0,
-                    )
-                    smoothed_box = raw_arr.copy()
-                else:
-                    box_filter.min_cutoff = dyn_min_cutoff
-                    euro_out = np.asarray(box_filter(raw_arr, dt=dt), dtype=np.float64)
-                    alpha = 0.25 + 0.75 * conf_weight
-                    smoothed_box = (1.0 - alpha) * smoothed_box + alpha * euro_out
-
-                final_box = [round(float(v), 2) for v in smoothed_box.tolist()]
-
-            threading.Thread(target=background_cropsave, args=(img, final_box, crops_dir, frame_idx), daemon=True).start()
-
-            frame_idx += 1
-
-            await websocket.send_json(
-                {
-                    "num_people": len(boxes_xyxy),
-                    "boxes_xyxy": boxes_xyxy,
-                    "boxes_conf": boxes_conf,
-                    "final_box": final_box,
-                    "final_conf": merged_conf,
-                }
-            )
-        except Exception as e:
-            await websocket.send_json({"error": str(e)})
+        packet = {
+            "bboxes": bboxes.tolist(),
+            "kpts_2d": kpts_2d.tolist(),
+            "scores": scores.tolist(),
+            "render_timespend": render_timespend - dec_timespend,
+            "dec_timespend": dec_timespend,
+        }
+        packet["total_timespend"] = time.perf_counter() - ft
+        packet["serialize_timespend"] = packet["total_timespend"] - render_timespend
+        await websocket.send_json(packet)
+        #except Exception as e:
+        #    await websocket.send_json({"error": str(e), "type": type(e).__name__, "traceback": traceback.format_exc()})
 
 
 if __name__ == "__main__":
@@ -195,7 +155,8 @@ if __name__ == "__main__":
         os.mkdir(directory.joinpath("crops"))
     except:
         pass
-    app.state.model, app.state.device = load_yolo26(backend)
+    #app.state.model, app.state.device = load_yolo26(backend)
+    app.state.rtm_model = RTMPose3DInference(model_size="l", device="cuda:0")
     uvicorn.run(
         app,
         host="0.0.0.0",

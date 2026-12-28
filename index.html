@@ -13,89 +13,125 @@
     </h2>
     <span>currently selected: (none)</span>
     <video autoplay style="transform: scaleX(-1); width: 50vw; border: 2px solid red; display: none;"></video><br>
-    <canvas style="transform: scaleX(-1); width: 50vw; border: 2px solid blue">
+    <canvas style="transform: scaleX(-1); width: 50vw; border: 2px solid blue; image-rendering: pixelated;">
     </canvas>
     <script>
-        //addEventListener("error", (e)=>alert(e.error));
-        let dropcount = 0;
-        const socket = new WebSocket("/framepipe0");
-        const statesocket = new WebSocket("/statepipe0");
-        globalThis.last_rpacket = {};
 
-        statesocket.addEventListener("message", (msg) => {
-            const packet = JSON.parse(msg.data);
-            last_rpacket = packet;
-        });
-        const ctx = document.querySelector("canvas").getContext("2d");
-        ctx.fillStyle = "rgb(0,255,0)";
-        (async function () {
+        (async function main() {
             const video = document.querySelector("video");
+            const canvas = document.querySelector("canvas");
+            const ctx = canvas.getContext("2d");
+
             const mediaStream = await navigator.mediaDevices.getUserMedia({ video: true });
             video.srcObject = mediaStream;
-            video.load();
-            video.play();
+            await video.play();
+            const MAX_IN_FLIGHT = 2;
+            const MAX_BUFFERED_BYTES = 512 * 1024;
 
-            let queueing = false;
-            let quality = 1;
-            let last_packet = null;
+            const socket = new WebSocket("/framepipe0");
+            const statesocket = new WebSocket("/statepipe0");
+
+            let latestPose = null;
+            let last_rpacket = null;
+            let inFlight = 0;
+            let quality = 0.75;
+            let reconnectStrikes = 0;
+
+            statesocket.addEventListener("message", (msg) => {
+                last_rpacket = JSON.parse(msg.data);
+            });
+
+            socket.addEventListener("open", () => {
+                reconnectStrikes = 0;
+            });
+            let framec = 0;
+            setInterval(() => {
+                document.querySelector("h2").innerText = `recv GPU frames: ${framec} (target is ${Math.round(1000/SENDRATEMS)})`;
+                framec = 0;
+            }, 1000);
             socket.addEventListener("message", (msg) => {
+                inFlight = Math.max(0, inFlight - 1);
                 const packet = JSON.parse(msg.data);
                 if ("error" in packet) {
-                    console.error("server error: ", packet);
+                    console.error("server error:", packet);
+                    return;
                 }
-                last_packet = packet;
+                latestPose = packet;
+                framec++;
             });
-            let k = 0;
-            let inter = setInterval(() => {
-                if (socket.readyState !== socket.OPEN) {
-                    k++;
-                    if (k > 6) {
-                        clearInterval(k);
-                        document.querySelector("h2").innerText = `disconnected from host`;
-                        return;
-                    }
-                    return;
-                }
-                if (queueing) {
-                    dropcount++;
-                    document.querySelector("h2").innerText = `warning: ${dropcount} dropped frames`;
-                    return;
-                }
-                queueing = true;
-                let start = performance.now();
-                if (ctx.canvas.width !== video.videoWidth) {
-                    ctx.canvas.width = video.videoWidth;
-                }
-                if (ctx.canvas.height !== video.videoHeight) {
-                    ctx.canvas.height = video.videoHeight;
-                }
+
+            function drawOverlay(ctx, vw, vh, packet) {
                 ctx.globalAlpha = 1;
-                ctx.drawImage(video, 0, 0);
-                ctx.canvas.toBlob((blob) => {
-                    if (socket.bufferedAmount > 0) {
-                        quality -= 0.02;
-                    } else {
-                        quality += 0.01;
-                    }
-                    quality = Math.max(0.1, Math.min(quality, 1.0));
-                    document.querySelector("h2").innerText = "buffer: " +  (socket.bufferedAmount / 1024 / 1024).toFixed(2) + "MiB, qual: " + quality.toFixed(2);
-                    socket.send(blob);
-                    const spent = (performance.now() - start);
-                    if (spent > (SENDRATEMS * 0.9)) {
-                        console.log(`over budget on send: ${(spent).toFixed(1)}ms`)
-                    }
+                ctx.drawImage(video, 0, 0, vw, vh);
 
-                    queueing = false;
-                }, "image/jpeg", quality);
+                ctx.fillStyle = "rgb(0,0,0)";
+                ctx.fillRect(0, 0, vw, vh);
 
-                // DRAW KEYPOINTS
-                if (last_packet && last_packet.num_people > 0) {
-                    const rect = last_packet.final_box;
+                packet.bboxes.forEach((rect, idx) => {
+                    const points = packet.kpts_2d?.[idx] ?? [];
+                    const scores = packet.scores?.[idx] ?? [];
+
+                    ctx.globalAlpha = 1;
                     ctx.strokeStyle = "rgb(0,255,0)";
-                    ctx.lineWidth = 5*last_packet.final_conf;
+                    ctx.lineWidth = 2;
                     ctx.strokeRect(rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1]);
+
+                    points.forEach((pos, j) => {
+                        const conf = scores[j] ?? 0;
+                        if (conf < 0.5) return;
+                        ctx.lineWidth = 1;
+                        ctx.globalAlpha = conf;
+                        ctx.strokeRect(pos[0] - 2, pos[1] - 2, 5, 5);
+                    });
+                });
+            }
+            let lastuptime = Date.now();
+            setInterval(() => {
+                if (socket.readyState !== socket.OPEN) {
+                    if ((Date.now() - lastuptime) > 1500) {
+                        document.querySelector("h2").innerText = "disconnected from host";
+                    }
+                    return;
+                } else {
+                    lastuptime = Date.now();
                 }
+
+                if (!video.videoWidth || !video.videoHeight) return;
+
+                if (inFlight >= MAX_IN_FLIGHT || socket.bufferedAmount > MAX_BUFFERED_BYTES) {
+                    quality = Math.max(0.2, quality - 0.05);
+                    return;
+                }
+
+                const s = 0.66;
+                const vw = Math.floor(video.videoWidth * s);
+                const vh = Math.floor(video.videoHeight * s);
+                if (canvas.width !== vw) canvas.width = vw;
+                if (canvas.height !== vh) canvas.height = vh;
+
+                ctx.globalAlpha = 1;
+                ctx.drawImage(video, 0, 0, vw, vh);
+                canvas.toBlob((blob) => {
+                    if (!blob || socket.readyState !== socket.OPEN) return;
+                    if (inFlight >= MAX_IN_FLIGHT || socket.bufferedAmount > MAX_BUFFERED_BYTES) return;
+                    inFlight++;
+                    socket.send(blob);
+                    quality = Math.min(0.95, quality + 0.01);
+                }, "image/jpeg", quality);
+                drawOverlay(ctx, vw, vh, latestPose);
             }, SENDRATEMS);
+
+            // function renderLoop() {
+            //     if (video.videoWidth && video.videoHeight) {
+            //         const vw = Math.floor(video.videoWidth * 0.5);
+            //         const vh = Math.floor(video.videoHeight * 0.5);
+            //         if (canvas.width !== vw) canvas.width = vw;
+            //         if (canvas.height !== vh) canvas.height = vh;
+            //         drawOverlay(ctx, vw, vh, latestPose);
+            //     }
+            //     requestAnimationFrame(renderLoop);
+            // }
+            // requestAnimationFrame(renderLoop);
         })();
     </script>
 </body>
