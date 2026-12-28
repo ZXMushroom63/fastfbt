@@ -31,7 +31,7 @@ app.state.active_conn_id = None
 directory = Path(__file__).resolve().parent
 
 #xtcocotools shim for rtmpose3d
-sys.path.append(directory.joinpath("lib2"))
+sys.path.insert(0, directory.joinpath("lib2"))
 import xtcocotools
 print("Loading RTMPose3D...")
 import rtmpose3d
