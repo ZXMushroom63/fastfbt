@@ -67,7 +67,6 @@ BASE_PACKAGES = [
     "fastapi",
     "uvicorn",
     "websockets",
-    "readline",
     "numpy",
     "ultralytics",
     "pillow",
