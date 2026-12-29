@@ -1,3 +1,6 @@
+let trainingKeypoints = 0;
+const skeletonTraining = structuredClone(SKELETON133.bones).map(bone => Object.assign(bone, { length_data: [] }));
+const TOTAL_TRAINING_POINTS = 500;
 const cyrb53 = function (str, seed = 0) {
     let h1 = 0xdeadbeef ^ seed, h2 = 0x41c6ce57 ^ seed;
     for (let i = 0, ch; i < str.length; i++) {
@@ -139,19 +142,39 @@ function hash(o) {
     const personParts = [];
     const offset = new THREE.Vector3(0.0, 1, -1);
     setInterval(() => {
-        latestPose.kpts_3d.forEach((person_keypoints, pIdx) => {
-            destroyArmature(personParts, true);
-            console.log(person_keypoints);
-            person_keypoints.forEach((kp, kpi) => {
-                if (latestPose.scores[pIdx][kpi] < 0.5) {
+
+        destroyArmature(personParts, true);
+        const k3p = latestPose.kpts_3d[0];
+        const conf = latestPose.scores[0];
+        k3p.forEach((kp, kpi) => {
+            if (conf[kpi] < 0.5) {
+                return;
+            }
+
+            const outKeypoint = new THREE.Mesh(keypointGeo, standardMat);
+            outKeypoint.position.copy((new THREE.Vector3(-kp[0], kp[2], -kp[1] * 2)).add(offset));
+            scene.add(outKeypoint);
+            personParts.push(outKeypoint);
+        });
+        if (trainingKeypoints < TOTAL_TRAINING_POINTS) {
+            trainingKeypoints++;
+            const CUTOFF = 0.65;
+            skeletonTraining.forEach(bb => {
+                if (conf[bb.start_idx] < CUTOFF || conf[bb.end_idx] < CUTOFF) {
                     return;
                 }
-                const outKeypoint = new THREE.Mesh(keypointGeo, standardMat);
-                outKeypoint.position.copy((new THREE.Vector3(-kp[0], kp[2], -kp[1])).add(offset));
-                scene.add(outKeypoint);
-                personParts.push(outKeypoint);
+                const ikWeightA = Math.pow(conf[bb.start_idx], 2);
+                const ikWeightB = Math.pow(conf[bb.end_idx], 2);
+                const fW = Math.min(ikWeightA, ikWeightB);
+                const A = k3p[bb.start_idx];
+                const B = k3p[bb.end_idx];
+                const L3 = Math.sqrt(Math.pow(A[0] - B[0], 2) + Math.pow(A[1] - B[1], 2) + Math.pow(A[2] - B[2], 2));
+                bb.length_data.push({
+                    x: L3,
+                    w: fW
+                });
             });
-        });
+        }
     }, 1000 / 10);
 })();
 addEventListener("keydown", (e) => {

@@ -13,11 +13,30 @@
     <canvas id="rendering">
     </canvas>
     <div id="r_armature"></div>
+    <div id="controls"></div>
     <script src="/static/synthetic_modmenus.js"></script>
     <script src="/static/three.js"></script>
+    <script src="/static/skelly.js"></script>
     <script src="/static/orbitcontrols.js"></script>
     <script src="/static/r_armature.js"></script>
     <script>
+        async function upgradeStream(stream) {
+            const [videoTrack] = stream.getVideoTracks();
+            if (!videoTrack || typeof videoTrack.getCapabilities !== "function") {
+                return stream;
+            }
+            const caps = videoTrack.getCapabilities();
+            const maxWidth = caps.width?.max;
+            const maxHeight = caps.height?.max;
+            if (!maxWidth || !maxHeight) {
+                return stream;
+            }
+            await videoTrack.applyConstraints({
+                width: { ideal: maxWidth },
+                height: { ideal: maxHeight },
+            });
+            return stream;
+        }
         let latestPose = null;
 
         let status_message = "";
@@ -26,7 +45,13 @@
             const canvas = document.querySelector("#rendering");
             const ctx = canvas.getContext("2d");
 
-            const mediaStream = await navigator.mediaDevices.getUserMedia({ video: true });
+            const mediaStream = await navigator.mediaDevices.getUserMedia({
+                video: {
+                    width: { ideal: 1920 },
+                    height: { ideal: 1080 },
+                }
+            });
+            await upgradeStream(mediaStream);
             video.srcObject = mediaStream;
             await video.play();
             const MAX_IN_FLIGHT = 2;
@@ -40,7 +65,7 @@
 
             let framec = 0;
             setInterval(() => {
-                status_message = `recv GPU frames: ${framec} (target is ${Math.round(1000 / SENDRATEMS)})`;
+                status_message = `recv GPU frames: ${framec} (target is ${Math.round(1000 / SENDRATEMS)}). gt:${video.videoWidth}x${video.videoHeight}`;
                 framec = 0;
             }, 1000);
             socket.addEventListener("message", (msg) => {
@@ -96,6 +121,7 @@
                 ctx.fillStyle = "rgb(255,255,255)";
                 ctx.font = "16px sans-serif";
                 ctx.fillText(status_message, 8, 16);
+                ctx.fillText(`skeleton training progress: ${(100*trainingKeypoints/TOTAL_TRAINING_POINTS).toFixed(1)}%`, 8, 32);
             }
             let lastuptime = Date.now();
             setInterval(() => {

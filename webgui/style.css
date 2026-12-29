@@ -38,3 +38,8 @@ html,body {
     left: 0px;
     font-family: sans-serif;
 }
+
+#controls {
+    position: fixed;
+    top: 0;
+}
