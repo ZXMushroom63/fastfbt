@@ -1,6 +1,22 @@
+function download(filename, text) {
+    var element = document.createElement('a');
+    element.setAttribute('href', 'data:text/plain;charset=utf-8,' + encodeURIComponent(text));
+    element.setAttribute('download', filename);
+    element.click();
+}
+function evaluateWeightedArray(arr) {
+    let sum = 0;
+    let deno = 0;
+    arr.forEach(v => {
+        sum += v.x;
+        deno += v.w;
+    });
+    return sum / deno; //return NaN if deno is 0
+}
+let trainingBegan = false;
 let trainingKeypoints = 0;
 const skeletonTraining = structuredClone(SKELETON133.bones).map(bone => Object.assign(bone, { length_data: [] }));
-const TOTAL_TRAINING_POINTS = 500;
+const TOTAL_TRAINING_POINTS = 650;
 const cyrb53 = function (str, seed = 0) {
     let h1 = 0xdeadbeef ^ seed, h2 = 0x41c6ce57 ^ seed;
     for (let i = 0, ch; i < str.length; i++) {
@@ -95,7 +111,7 @@ function hash(o) {
         const t = bone.tail;
         const h = bone.head;
         const len = Math.sqrt(Math.pow(t[0] - h[0], 2) + Math.pow(t[1] - h[1], 2) + Math.pow(t[2] - h[2], 2));
-        const geom = new THREE.ConeGeometry(Math.min(0.04, len / 3), len, 12);
+        const geom = new THREE.ConeGeometry(Math.min(0.1, len / 3), len, 12);
         const obj = new THREE.Mesh(geom, bone.selected ? selectedMat : (bone.is_root ? rootMat : standardMat));
         const head = new THREE.Vector3(-h[0], h[2], h[1]);
         const tail = new THREE.Vector3(-t[0], t[2], t[1]);
@@ -142,8 +158,10 @@ function hash(o) {
     const personParts = [];
     const offset = new THREE.Vector3(0.0, 1, -1);
     setInterval(() => {
-
         destroyArmature(personParts, true);
+        if (!latestPose || !latestPose.scores) {
+            return;
+        }
         const k3p = latestPose.kpts_3d[0];
         const conf = latestPose.scores[0];
         k3p.forEach((kp, kpi) => {
@@ -152,11 +170,12 @@ function hash(o) {
             }
 
             const outKeypoint = new THREE.Mesh(keypointGeo, standardMat);
-            outKeypoint.position.copy((new THREE.Vector3(-kp[0], kp[2], -kp[1] * 2)).add(offset));
+            outKeypoint.position.copy((new THREE.Vector3(-kp[0], kp[2], -kp[1] * 1)).add(offset));
             scene.add(outKeypoint);
             personParts.push(outKeypoint);
         });
-        if (trainingKeypoints < TOTAL_TRAINING_POINTS) {
+        if (trainingKeypoints < TOTAL_TRAINING_POINTS && trainingBegan) {
+            quality = 1.0;
             trainingKeypoints++;
             const CUTOFF = 0.65;
             skeletonTraining.forEach(bb => {
@@ -174,12 +193,76 @@ function hash(o) {
                     w: fW
                 });
             });
+            if (trainingKeypoints === TOTAL_TRAINING_POINTS) {
+                const out = skeletonTraining.map(k => Object.assign({ L3: evaluateWeightedArray(k.length_data) }, k));
+                out.forEach(x => {
+                    delete x.length_data;
+
+
+                    // symmetrise length
+                    if (x.symm) {
+                        return; // already symmetrised
+                    }
+                    const complementName = swapLR(x.name);
+                    const other = out.find(y=>y.name===complementName);
+                    if (!other) {
+                        console.log(`Bone ${x.name} has no complement!`);
+                        x.symm = false;
+                        return;
+                    }
+                    x.symm = true;
+                    other.symm = true;
+                    const L3avg = (x.L3 + other.L3) / 2;
+                    x.L3 = L3avg;
+                    other.L3 = L3avg;
+                });
+
+                globalThis.SK_TRAIN_DUMP = out;
+                document.querySelector("#train_btn").innerText = `Download SK (K)`;
+            }
         }
     }, 1000 / 10);
 })();
 addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
-        const cont = document.querySelector("#r_armature");
-        cont.style.display = cont.style.display === "block" ? "none" : "block";
+        toggleArmatureViewer();
+    }
+    if (e.key === "k") {
+        startSkeletonTraining();
     }
 });
+addEventListener("load", () => {
+    document.querySelector("#armature_btn").addEventListener("click", (e) => {
+        toggleArmatureViewer();
+    });
+    document.querySelector("#train_btn").addEventListener("click", (e) => {
+        startSkeletonTraining();
+    });
+});
+
+function toggleArmatureViewer() {
+    const cont = document.querySelector("#r_armature");
+    cont.style.display = cont.style.display === "block" ? "none" : "block";
+}
+function swapLR(str) {
+    return str.split("left").map(r => r.split("right").join("left")).join("right");
+}
+let _skTrainQueued = false;
+function startSkeletonTraining() {
+    if (globalThis.SK_TRAIN_DUMP) {
+        download("SKDUMP.json", JSON.stringify(globalThis.SK_TRAIN_DUMP, null, 4));
+    }
+    if (_skTrainQueued) {
+        return;
+    }
+    _skTrainQueued = true;
+    for (let i = 0; i < 50; i++) {
+        setTimeout(() => {
+            document.querySelector("#train_btn").innerText = `IN: ${(5 - (i / 50)).toFixed(1)}s`;
+        }, i * 100);
+    }
+    setTimeout(() => {
+        document.querySelector("#train_btn").innerText = `[!training] UP [!]`;
+        trainingBegan = true;
+    }, 5000);
+}

@@ -13,13 +13,21 @@
     <canvas id="rendering">
     </canvas>
     <div id="r_armature"></div>
-    <div id="controls"></div>
+    <div id="controls">
+        <button id="rotate_btn">CV Swizzle</button>
+        <button id="armature_btn">Armature Editor</button>
+        <button id="train_btn">Start SK Train (K)</button>
+    </div>
     <script src="/static/synthetic_modmenus.js"></script>
     <script src="/static/three.js"></script>
     <script src="/static/skelly.js"></script>
     <script src="/static/orbitcontrols.js"></script>
     <script src="/static/r_armature.js"></script>
     <script>
+        let ctx = null;
+        let quality = 0.75;
+        const FLAGS = location.search.replace("?", "").split("&").map(x => x.trim().toUpperCase());
+
         async function upgradeStream(stream) {
             const [videoTrack] = stream.getVideoTracks();
             if (!videoTrack || typeof videoTrack.getCapabilities !== "function") {
@@ -38,12 +46,28 @@
             return stream;
         }
         let latestPose = null;
+        const DEG2RAD = Math.PI / 180;
+        const ROTATES = [0, 90, -90];
+        const ROTATES_FN = [
+            (w, h) => [w, h],
+            (w, h) => [h, w],
+            (w, h) => [h, w],
+        ];
+        let currentRotateIdx = 0;
 
         let status_message = "";
+        function applyRotate(angleDeg, outW, outH, srcW, srcH, mirrorX) {
+            ctx.translate(outW / 2, outH / 2);
+            if (mirrorX) {
+                ctx.scale(-1, 1);
+            }
+            ctx.rotate(angleDeg * DEG2RAD);
+            ctx.translate(-srcW / 2, -srcH / 2);
+        }
         (async function main() {
             const video = document.querySelector("video");
             const canvas = document.querySelector("#rendering");
-            const ctx = canvas.getContext("2d");
+            ctx = canvas.getContext("2d");
 
             const mediaStream = await navigator.mediaDevices.getUserMedia({
                 video: {
@@ -60,12 +84,11 @@
             const socket = new WebSocket("/framepipe0");
 
             let inFlight = 0;
-            let quality = 0.75;
 
 
             let framec = 0;
             setInterval(() => {
-                status_message = `recv GPU frames: ${framec} (target is ${Math.round(1000 / SENDRATEMS)}). gt:${video.videoWidth}x${video.videoHeight}`;
+                status_message = `recv GPU frames: ${framec} (target is ${Math.round(1000 / SENDRATEMS)}); gt:${video.videoWidth}x${video.videoHeight}; q=${quality.toFixed(2)}`;
                 framec = 0;
             }, 1000);
             socket.addEventListener("message", (msg) => {
@@ -79,14 +102,17 @@
                 framec++;
             });
 
-            function drawOverlay(ctx, vw, vh, packet) {
+            function drawOverlay(ctx, vw, vh, w, h, packet) {
                 ctx.globalAlpha = 1;
-                ctx.save();
-                ctx.scale(-1, 1);
-                ctx.drawImage(video, 0, 0, -vw, vh);
-                ctx.restore();
-                ctx.fillStyle = "rgb(0,0,0)";
-                //ctx.fillRect(0, 0, vw, vh);
+                if (FLAGS.includes("CENSOR3")) {
+                    ctx.fillStyle = "rgb(0,70,0)";
+                    ctx.fillRect(0, 0, w, h);
+                } else {
+                    ctx.save();
+                    applyRotate(ROTATES[currentRotateIdx], w, h, vw, vh, true);
+                    ctx.drawImage(video, 0, 0, vw, vh);
+                    ctx.restore();
+                }
 
                 if (!packet) {
                     return;
@@ -96,36 +122,55 @@
                     const points = packet.kpts_2d[idx];
                     const points_depth = packet.kpts_3d[idx].map(x => x[1]);
                     const scores = packet.scores[idx];
-
+                    const vx = (currentRotateIdx ? vh : vw);
                     ctx.globalAlpha = 1;
+                    if (FLAGS.includes("CENSOR1")) {
+                        ctx.fillStyle = "rgb(0,0,0)";
+                        ctx.fillRect(vx - rect[2], rect[1], rect[2] - rect[0], rect[3] - rect[1]);
+                    }
                     ctx.strokeStyle = "rgb(0,255,255)";
                     ctx.lineWidth = 1;
-                    ctx.strokeRect(vw - rect[2], rect[1], rect[2] - rect[0], rect[3] - rect[1]);
+                    ctx.strokeRect(vx - rect[2], rect[1], rect[2] - rect[0], rect[3] - rect[1]);
 
                     points.forEach((pos, j) => {
+                        if (j >= 24 && j <= 88 && FLAGS.includes("CENSOR2")) {
+                            return;
+                        }
                         const conf = scores[j] ?? 0;
                         if (conf < 0.7) {
                             return;
                         }
-                        ctx.lineWidth = 1;
+                        ctx.lineWidth = (vh / 150) * 1.5;
+                        ctx.strokeStyle = "rgb(0,0,0)";
+                        ctx.strokeRect(vx - (pos[0] - 1), pos[1] - 1, 3, 3);
+                        ctx.lineWidth = vh / 150;
                         ctx.globalAlpha = conf;
                         if (j <= 16) {
                             ctx.strokeStyle = "rgb(255,255,255)";
                         } else {
-                            ctx.strokeStyle = `hsl(${points_depth[j] * 500},100%,50%)`;
+                            ctx.strokeStyle = `hsl(${points_depth[j] * 100},100%,50%)`;
                         }
-                        ctx.strokeRect(vw - (pos[0] - 1), pos[1] - 1, 3, 3);
+                        ctx.strokeRect(vx - (pos[0] - 1), pos[1] - 1, 3, 3);
                     });
                 });
+                const fontH = Math.round(vw / 36);
                 ctx.globalAlpha = 1;
                 ctx.fillStyle = "rgb(255,255,255)";
-                ctx.font = "16px sans-serif";
-                ctx.fillText(status_message, 8, 16);
-                ctx.fillText(`skeleton training progress: ${(100*trainingKeypoints/TOTAL_TRAINING_POINTS).toFixed(1)}%`, 8, 32);
+                ctx.font = fontH + "px sans-serif";
+                ctx.strokeStyle = "black";
+                ctx.lineWidth = 2;
+                ctx.strokeText(status_message, 8, fontH);
+                ctx.fillText(status_message, 8, fontH);
+                if (trainingBegan) {
+                    ctx.font = fontH * 2 + "px sans-serif";
+                    ctx.strokeText(`train progress: ${(100 * trainingKeypoints / TOTAL_TRAINING_POINTS).toFixed(1)}%`, 8, fontH * 3);
+                    ctx.fillText(`train progress: ${(100 * trainingKeypoints / TOTAL_TRAINING_POINTS).toFixed(1)}%`, 8, fontH * 3);
+                }
+
             }
             let lastuptime = Date.now();
             setInterval(() => {
-                if (location.search.includes("nopipe")) {
+                if (FLAGS.includes("NOPIPE")) {
                     return;
                 }
                 if (socket.readyState !== socket.OPEN) {
@@ -146,11 +191,15 @@
 
                 const vw = Math.floor(video.videoWidth * RES_SCALE);
                 const vh = Math.floor(video.videoHeight * RES_SCALE);
-                if (canvas.width !== vw) canvas.width = vw;
-                if (canvas.height !== vh) canvas.height = vh;
+                const [w, h] = ROTATES_FN[currentRotateIdx](vw, vh);
+                if (canvas.width !== w) canvas.width = w;
+                if (canvas.height !== h) canvas.height = h;
 
                 ctx.globalAlpha = 1;
+                ctx.save();
+                applyRotate(ROTATES[currentRotateIdx], w, h, vw, vh, false);
                 ctx.drawImage(video, 0, 0, vw, vh);
+                ctx.restore();
                 canvas.toBlob((blob) => {
                     if (!blob || socket.readyState !== socket.OPEN) return;
                     if (inFlight >= MAX_IN_FLIGHT || socket.bufferedAmount > MAX_BUFFERED_BYTES) return;
@@ -158,21 +207,13 @@
                     socket.send(blob);
                     quality = Math.min(0.95, quality + 0.01);
                 }, "image/jpeg", quality);
-                drawOverlay(ctx, vw, vh, latestPose);
+                drawOverlay(ctx, vw, vh, w, h, latestPose);
             }, SENDRATEMS);
-
-            // function renderLoop() {
-            //     if (video.videoWidth && video.videoHeight) {
-            //         const vw = Math.floor(video.videoWidth * 0.5);
-            //         const vh = Math.floor(video.videoHeight * 0.5);
-            //         if (canvas.width !== vw) canvas.width = vw;
-            //         if (canvas.height !== vh) canvas.height = vh;
-            //         drawOverlay(ctx, vw, vh, latestPose);
-            //     }
-            //     requestAnimationFrame(renderLoop);
-            // }
-            // requestAnimationFrame(renderLoop);
         })();
+        document.querySelector("#rotate_btn").addEventListener("click", (e) => {
+            //let prevRotate = ROTATES[currentRotateIdx];
+            currentRotateIdx = (currentRotateIdx + 1) % ROTATES.length;
+        });
     </script>
 </body>
 
