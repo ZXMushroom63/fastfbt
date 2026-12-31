@@ -54,6 +54,7 @@ function hash(o) {
     const standardMat = new THREE.MeshPhongMaterial({ color: 0xffffff, flatShading: true });
     const selectedMat = new THREE.MeshBasicMaterial({ color: 0xdd9944, flatShading: true, wireframe: true });
     const activeMat = new THREE.MeshBasicMaterial({ color: 0x33ffff, flatShading: true, wireframe: true });
+    const lineDrawMat = new THREE.LineBasicMaterial({ color: 0x0000ff });
 
     //const testcube = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), standardMat);
     //scene.add(testcube);
@@ -164,15 +165,20 @@ function hash(o) {
         }
         const k3p = latestPose.kpts_3d[0];
         const conf = latestPose.scores[0];
-        k3p.forEach((kp, kpi) => {
-            if (conf[kpi] < 0.5) {
+        SKELETON133.bones.forEach(x => {
+            const minConf = Math.min(conf[x.start_idx], conf[x.end_idx]);
+            if (minConf < 0.5) {
                 return;
             }
-
-            const outKeypoint = new THREE.Mesh(keypointGeo, standardMat);
-            outKeypoint.position.copy((new THREE.Vector3(-kp[0], kp[2], -kp[1] * 1)).add(offset));
-            scene.add(outKeypoint);
-            personParts.push(outKeypoint);
+            const start = k3p[x.start_idx];
+            const end = k3p[x.end_idx];
+            let geo = new THREE.Geometry();
+            geo.vertices.push(
+                ...[start, end].map(x => new THREE.Vector3(x[0], x[2], -x[1]))
+            );
+            const line = new THREE.Line(geo, lineDrawMat);
+            scene.add(line);
+            personParts.push(line);
         });
         if (trainingKeypoints < TOTAL_TRAINING_POINTS && trainingBegan) {
             quality = 1.0;
@@ -187,7 +193,11 @@ function hash(o) {
                 const fW = Math.min(ikWeightA, ikWeightB);
                 const A = k3p[bb.start_idx];
                 const B = k3p[bb.end_idx];
-                const L3 = Math.sqrt(Math.pow(A[0] - B[0], 2) + Math.pow(A[1] - B[1], 2) + Math.pow(A[2] - B[2], 2));
+                const L3 = Math.sqrt(
+                    Math.pow(A[0] - B[0], 2) +
+                    Math.pow(A[1] - B[1], 2) +
+                    Math.pow(A[2] - B[2], 2)
+                );
                 bb.length_data.push({
                     x: L3,
                     w: fW
@@ -198,13 +208,12 @@ function hash(o) {
                 out.forEach(x => {
                     delete x.length_data;
 
-
                     // symmetrise length
                     if (x.symm) {
                         return; // already symmetrised
                     }
                     const complementName = swapLR(x.name);
-                    const other = out.find(y=>y.name===complementName);
+                    const other = out.find(y => y.name === complementName);
                     if (!other) {
                         console.log(`Bone ${x.name} has no complement!`);
                         x.symm = false;
