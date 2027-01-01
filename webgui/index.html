@@ -120,7 +120,7 @@
 
                 packet.bboxes.forEach((rect, idx) => {
                     const points = packet.kpts_2d[idx];
-                    const points_depth = packet.kpts_3d[idx].map(x => x[1]);
+                    const points_depth = packet.kpts_3d_solved[idx].map(x => x[1]);
                     const scores = packet.scores[idx];
                     const vx = (currentRotateIdx ? vh : vw);
                     ctx.globalAlpha = 1;

@@ -54,7 +54,8 @@ function hash(o) {
     const standardMat = new THREE.MeshPhongMaterial({ color: 0xffffff, flatShading: true });
     const selectedMat = new THREE.MeshBasicMaterial({ color: 0xdd9944, flatShading: true, wireframe: true });
     const activeMat = new THREE.MeshBasicMaterial({ color: 0x33ffff, flatShading: true, wireframe: true });
-    const lineDrawMat = new THREE.LineBasicMaterial({ color: 0x0000ff });
+    const lineDrawMatA = new THREE.LineBasicMaterial({ color: 0xff00ff });
+    const lineDrawMatB = new THREE.LineBasicMaterial({ color: 0x00ff00 });
 
     //const testcube = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), standardMat);
     //scene.add(testcube);
@@ -160,25 +161,35 @@ function hash(o) {
     const offset = new THREE.Vector3(0.0, 1, -1);
     setInterval(() => {
         destroyArmature(personParts, true);
-        if (!latestPose || !latestPose.scores) {
+        if (!latestPose || !latestPose.scores?.[0]) {
             return;
         }
-        const k3p = latestPose.kpts_3d[0];
+        const k3p = latestPose.kpts_3d_raw[0];
+        const k3ps = latestPose.kpts_3d_solved[0];
         const conf = latestPose.scores[0];
         SKELETON133.bones.forEach(x => {
             const minConf = Math.min(conf[x.start_idx], conf[x.end_idx]);
             if (minConf < 0.5) {
                 return;
             }
+            const startS = k3ps[x.start_idx];
+            const endS = k3ps[x.end_idx];
             const start = k3p[x.start_idx];
             const end = k3p[x.end_idx];
             let geo = new THREE.Geometry();
             geo.vertices.push(
-                ...[start, end].map(x => new THREE.Vector3(x[0], x[2], -x[1]))
+                ...[startS, endS].map(x => new THREE.Vector3(x[0]+1, x[2], -x[1]))
             );
-            const line = new THREE.Line(geo, lineDrawMat);
+            const line = new THREE.Line(geo, lineDrawMatA);
             scene.add(line);
             personParts.push(line);
+            let geo2 = new THREE.Geometry();
+            geo2.vertices.push(
+                ...[start, end].map(x => new THREE.Vector3(x[0], x[2], -x[1]))
+            );
+            const line2 = new THREE.Line(geo2, lineDrawMatB);
+            scene.add(line2);
+            personParts.push(line2);
         });
         if (trainingKeypoints < TOTAL_TRAINING_POINTS && trainingBegan) {
             quality = 1.0;
@@ -224,6 +235,10 @@ function hash(o) {
                     const L3avg = (x.L3 + other.L3) / 2;
                     x.L3 = L3avg;
                     other.L3 = L3avg;
+                });
+                const hipShoulderUnit = out.find(x => x.name === "left_shoulder_to_left_hip").L3;
+                out.forEach(x => {
+                    x.L3norm = x.L3 / hipShoulderUnit; //unit that doesnt drift with scale
                 });
 
                 globalThis.SK_TRAIN_DUMP = out;

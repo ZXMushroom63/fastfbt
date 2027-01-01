@@ -92,7 +92,9 @@ BACKEND_PIP_ARGS = {
         "https://miropsota.github.io/torch_packages_builder/",
         "--extra-index-url",
         "https://pypi.org/simple",
-        "mmcv==2.2.0+a8073c7pt2.13.0cu130"
+        "mmcv==2.2.0+a8073c7pt2.13.0cu130",
+        "jax[cuda13]",
+        "optimistix",
     ],
 }
 
@@ -231,34 +233,46 @@ def _run_install_worker(install_type: str, pip_args: list[str], venv_dir: Path):
                 )
             )
             return
-        subprocess.run([
-            venv_python,
-            "-m",
-            "pip",
-            "install",
-            "--no-deps",
-            "--no-build-isolation",
-            "mmpose>=1.0.0"
-        ])
-        subprocess.run([
-            venv_python,
-            "-m",
-            "pip",
-            "install",
-            "--no-deps",
-            "--no-build-isolation",
-            "rtmpose3d @ git+https://github.com/b-arac/rtmpose3d.git",
-        ])
-        subprocess.run([
-            venv_python,
-            "-m",
-            "pip",
-            "install",
-            "--no-deps",
-            "--force-reinstall",
-            "setuptools<82",
-        ])
-    
+
+        _install_queue.put(("info", f"Installing mmpose w/out deps..."))
+        subprocess.run(
+            [
+                venv_python,
+                "-m",
+                "pip",
+                "install",
+                "--no-deps",
+                "--no-build-isolation",
+                "mmpose>=1.0.0",
+            ]
+        )
+
+        _install_queue.put(("info", f"Installing rtmpose3d w/out deps..."))
+        subprocess.run(
+            [
+                venv_python,
+                "-m",
+                "pip",
+                "install",
+                "--no-deps",
+                "--no-build-isolation",
+                "rtmpose3d @ git+https://github.com/b-arac/rtmpose3d.git",
+            ]
+        )
+
+        _install_queue.put(("info", f"Downgrading setuptools..."))
+        subprocess.run(
+            [
+                venv_python,
+                "-m",
+                "pip",
+                "install",
+                "--no-deps",
+                "--force-reinstall",
+                "setuptools<82",
+            ]
+        )
+        _install_queue.put(("info", f"Finished installing patched packages."))
         _install_queue.put(("done", f"install succeeded for  {install_type} backend"))
     except Exception as exc:
         _install_proc = None
@@ -283,7 +297,7 @@ def start_server():
             env=build_venv_env(venv_dir),
             bufsize=-1,
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
             shell=False,
         )
     except Exception as e:

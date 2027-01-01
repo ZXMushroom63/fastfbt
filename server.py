@@ -1,6 +1,13 @@
 import time
 import threading
-from config import SENDRATEMS, YOLO_USE_FLOAT16, YOLO_WEIGHTS, RES_SCALE
+from config import (
+    SENDRATEMS,
+    YOLO_USE_FLOAT16,
+    YOLO_WEIGHTS,
+    RES_SCALE,
+    ENABLE_PRETRAINED_SKELETON,
+    PRETRAINED_SKELETON_PATH,
+)
 from fastapi import FastAPI, WebSocket
 from fastapi.responses import HTMLResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -10,6 +17,7 @@ from ultralytics import YOLO
 import os
 import warnings
 
+os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
 os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
 os.environ.setdefault("PYTHONWARNINGS", "ignore")
 warnings.filterwarnings("ignore")
@@ -18,7 +26,7 @@ import io
 from PIL import Image
 import uuid
 import numpy as np
-from one_euro import OneEuroFilter
+from one_euro import OneEuroFilter, lerp
 import asyncio
 import os
 from misc_processing import background_cropsave, merge_person_boxes
@@ -47,9 +55,16 @@ sys.path.insert(0, str(directory.joinpath("lib2").absolute()))
 import xtcocotools
 
 print("Loading RTMPose3D...")
-from rtmpose3d import RTMPose3DInference #todo: switch to transformer api isntead of legacy
+from rtmpose3d import (
+    RTMPose3DInference,
+)  # todo: switch to transformer api isntead of legacy
 import cv2
+
 print("done!")
+
+import jax
+import jax.numpy as jnp
+import optimistix as optx
 
 backend = "CPU"
 with open(directory.joinpath("fbtHw.txt"), "r") as f:
@@ -60,7 +75,11 @@ with open(directory.joinpath("fbtHw.txt"), "r") as f:
 @app.get("/", response_class=HTMLResponse)
 async def root():
     with open(directory.joinpath("webgui").joinpath("index.html"), "r") as f:
-        return f.read().replace("SENDRATEMS", str(SENDRATEMS)).replace("RES_SCALE", str(RES_SCALE))
+        return (
+            f.read()
+            .replace("SENDRATEMS", str(SENDRATEMS))
+            .replace("RES_SCALE", str(RES_SCALE))
+        )
 
 
 app.mount("/static", StaticFiles(directory="webgui"), name="webgui")
@@ -92,8 +111,12 @@ async def websocket_statesync(websocket: WebSocket):
         await websocket.send_text(forward_packet)
 
 
+from misc_postprocessing import build_bone_arrays, solve_3d_pose_jit, extract_bone_quaternions, compute_unit
+
 @app.websocket("/framepipe0")
 async def websocket_endpoint(websocket: WebSocket):
+    log = app.state.log
+    log("aaaaaaaaaaaaaaa")
     await websocket.accept()
     prev_ws = websocket.app.state.active_ws
     conn_id = str(uuid.uuid4())
@@ -105,46 +128,167 @@ async def websocket_endpoint(websocket: WebSocket):
         except Exception:
             pass
 
-    #model = websocket.app.state.model
-    #device = websocket.app.state.device
+    # model = websocket.app.state.model
+    # device = websocket.app.state.device
     rtm_model = websocket.app.state.rtm_model
+    bone_dicts = websocket.app.state.skeleton
+
+    start_idx, end_idx, bone_lengths, bone_weights = build_bone_arrays(
+        bone_dicts
+    )  # format data for JAX solver as a bunch of n-dim arrays
 
     box_filter = None
     smoothed_box = None
+    kpt_2d_filter = None
+    p_prev1 = None
+    p_prev2 = None
+    prev_quats = None
+    rest_dirs = None
     dt = float(SENDRATEMS) / 1000.0
     frame_idx = 0
+    unit = -1.0
 
     while True:
         ft = time.perf_counter()
-        image_bytes = np.asarray(bytearray(await websocket.receive_bytes()), dtype="uint8")
+        image_bytes = np.asarray(
+            bytearray(await websocket.receive_bytes()), dtype="uint8"
+        )
         img = cv2.imdecode(image_bytes, cv2.IMREAD_COLOR)
         dec_timespend = time.perf_counter() - ft
+
+        img_height, img_width = img.shape[:2]
+        fx = float(img_width)
+        fy = float(img_height)
+        cx = fx / 2.0
+        cy = fy / 2.0
+
         results = rtm_model(img, single_person=True, bbox_thr=0.5)
         bboxes = results.get("bboxes")
-        kpts_2d = results.get("keypoints_2d")
-        kpts_3d = results.get("keypoints_3d")
-        scores = results.get("scores")
+        
+        if len(bboxes) != 1:
+            packet = {
+                "bboxes": [],
+                "kpts_2d": [],
+                "kpts_3d_raw": [],
+                "kpts_3d_solved": [],
+                "scores": [],
+                "render_timespend": 0,
+                "dec_timespend": 0,
+                "serialize_timespend": 0,
+                "total_timespend": 0
+            }
+            await websocket.send_json(packet)
+            continue
+        
+        kpts_2d = np.asarray(results.get("keypoints_2d"), dtype=np.float32)[0]
+        kpts_3d = np.asarray(results.get("keypoints_3d"), dtype=np.float32)[0]
+        scores = np.asarray(results.get("scores"), dtype=np.float32)[0]
+        raw_unit = compute_unit(kpts_3d, scores, min_score=0.35)
+        if unit == -1.0:
+            unit = raw_unit
+        unit = lerp(unit, raw_unit, 0.2) #todo: deltatime
+        kpts_2d_filtered = None
+        if kpt_2d_filter is None:
+            kpt_2d_filter = OneEuroFilter(
+                kpts_2d, min_cutoff=1.2, beta=0.02, d_cutoff=1.0
+            )
+            kpts_2d_filtered = kpts_2d.copy()
+        else:
+            kpts_2d_filtered = kpt_2d_filter(kpts_2d, dt=dt).astype(np.float32)
+
+        init_vecs = None
+        if p_prev1 is None:
+            p_prev1 = kpts_3d.copy()
+            p_prev2 = kpts_3d.copy()
+            if len(start_idx) > 0:
+                init_vecs = (
+                    p_prev1[np.asarray(end_idx)] - p_prev1[np.asarray(start_idx)]
+                )
+                norms = np.linalg.norm(init_vecs, axis=-1, keepdims=True) + 1e-8
+                rest_dirs = init_vecs / norms  # normalise direction vecs
+
+        p_init = None
+        if len(start_idx) > 0:
+            p_init = p_prev1 + 0.7 * (p_prev1 - p_prev2)
+            args = (
+                jnp.asarray(kpts_3d),
+                jnp.asarray(kpts_2d_filtered),
+                jnp.asarray(scores),
+                jnp.asarray(p_prev1),
+                jnp.asarray(p_prev2),
+                start_idx,
+                end_idx,
+                bone_lengths,
+                bone_weights,
+                unit,
+                fx,
+                fy,
+                cx,
+                cy,
+                25.0, #w_data
+                12.0, #w_bone
+                0.001, #w_2d
+                0.5, #w_vel
+                0.7,
+            )
+            p_solved_jnp, result, nsteps = solve_3d_pose_jit(jnp.asarray(p_init), args)
+            p_solved = np.asarray(p_solved_jnp)
+            log(f"Result code: {result}; in {nsteps} steps")
+            quats = extract_bone_quaternions(
+                p_solved,
+                start_idx,
+                end_idx,
+                rest_dirs,
+                prev_quats=prev_quats,
+                smooth_t=0.4,
+            )
+            p_prev2 = p_prev1
+            p_prev1 = p_solved
+            prev_quats = quats
+        else:
+            p_solved = kpts_3d
+            quats = np.zeros((0, 4), dtype=np.float32)
+
         frame_idx += 1
         render_timespend = time.perf_counter() - ft
 
         packet = {
-            "bboxes": bboxes.tolist(),
-            "kpts_2d": kpts_2d.tolist(),
-            "kpts_3d": kpts_3d.tolist(),
-            "scores": scores.tolist(),
+            "bboxes": [bboxes.tolist()],
+            "kpts_2d": [kpts_2d_filtered.tolist()],
+            "kpts_3d_raw": [kpts_3d.tolist()],
+            "kpts_3d_solved": [p_solved.tolist()],
+            "scores": [scores.tolist()],
             "render_timespend": render_timespend - dec_timespend,
             "dec_timespend": dec_timespend,
         }
         packet["total_timespend"] = time.perf_counter() - ft
         packet["serialize_timespend"] = packet["total_timespend"] - render_timespend
         await websocket.send_json(packet)
-        #except Exception as e:
+        # except Exception as e:
         #    await websocket.send_json({"error": str(e), "type": type(e).__name__, "traceback": traceback.format_exc()})
 
 
 if __name__ == "__main__":
-    #app.state.model, app.state.device = load_yolo26(backend)
+    # app.state.model, app.state.device = load_yolo26(backend)
+    app.state._logf = open("serverlogs.log", "w")
+    def _log(txt):
+        app.state._logf.write(txt + "\n")
+        app.state._logf.flush()
+    app.state.log = _log
+    log = app.state.log
     app.state.rtm_model = RTMPose3DInference(model_size="x", device="cuda:0")
+    if ENABLE_PRETRAINED_SKELETON:
+        try:
+            log(f"[SK] Loading skeleton...")
+            app.state.skeleton = json.load(open(PRETRAINED_SKELETON_PATH, "r"))
+            log(f"[SK] Loaded skeleton!")
+        except:
+            app.state.skeleton = []
+            log(f"[SK] Failed to load skeleton!")
+    else:
+        app.state.skeleton = []
+        log(f"[SK] Not using skeleton")
+
     uvicorn.run(
         app,
         host="0.0.0.0",

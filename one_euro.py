@@ -10,6 +10,8 @@ def smoothing_factor(t_e, cutoff):
 def exponential_smoothing(a, x, x_prev):
     return a * x + (1 - a) * x_prev
 
+def lerp(a,b,k):
+    return (b-a)*k + a
 
 class OneEuroFilter:
     def __init__(self, x0, dx0=0.0, min_cutoff=1.0, beta=0.0,
