@@ -4,3 +4,4 @@ fbtHw.txt
 *.pt
 crops/
 debugging/
+*.log
