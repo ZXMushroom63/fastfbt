@@ -1,3 +1,4 @@
+import json
 import bpy
 def vec3_2list(v):
     return [v.x, v.y, v.z]
@@ -23,6 +24,19 @@ def get_state_base():
     state["has_armature"] = armature != None
     if not state["has_armature"]:
         return state
+    state["armature_uid"] = str(armature.session_uid)
+    print(state["armature_uid"])
+    if "fbt_mapping" in armature:
+        try:
+            state["mapping_json"] = json.loads(armature.fbt_mapping)
+            if state["mapping_json"]["uid"] != state["armature_uid"]:
+                state["mapping_json"]["uid"] = state["armature_uid"]
+                armature.fbt_mapping = json.dumps(state["mapping_json"])
+        except:
+            state["mapping_json"] = None
+    else:
+        state["mapping_json"] = None
+    
     # duplicate bone names are not supported
     _selected_bone_names = list(map(lambda b: b.name, bpy.context.selected_pose_bones)) if bpy.context.selected_pose_bones != None else []
     _bonecollections = list(armature.data.collections_all)

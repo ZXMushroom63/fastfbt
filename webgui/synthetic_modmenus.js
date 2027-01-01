@@ -120,16 +120,12 @@ function ModMenu(title, tabs, rootDivId = "menu", style = undefined) {
             pos4 = e.clientY || e.touches[0].clientY;
             /*/ set the element's new position:/*/
             elmnt.style.top =
-                `min(max(${
-                    elmnt.style.height ? `calc(${elmnt.style.height} / 2)` : "25vh"
-                }, ${elmnt.offsetTop - pos2}px), ${
-                    elmnt.style.height ? `calc(100vh - ${elmnt.style.height} / 2)` : "75vh"
+                `min(max(${elmnt.style.height ? `calc(${elmnt.style.height} / 2)` : "25vh"
+                }, ${elmnt.offsetTop - pos2}px), ${elmnt.style.height ? `calc(100vh - ${elmnt.style.height} / 2)` : "75vh"
                 })`;
-            elmnt.style.left = `min(max(${
-                elmnt.style.width ? `calc(${elmnt.style.width} / 2)` : "25vw"
-            }, ${elmnt.offsetLeft - pos1}px), ${
-                elmnt.style.width ? `calc(100vw - ${elmnt.style.width} / 2)` : "75vw"
-            })`;
+            elmnt.style.left = `min(max(${elmnt.style.width ? `calc(${elmnt.style.width} / 2)` : "25vw"
+                }, ${elmnt.offsetLeft - pos1}px), ${elmnt.style.width ? `calc(100vw - ${elmnt.style.width} / 2)` : "75vw"
+                })`;
         }
         function closeDragElement() {
       /*/ stop moving when mouse button is released:/*/ document.onmouseup =
@@ -145,6 +141,10 @@ function ModMenu(title, tabs, rootDivId = "menu", style = undefined) {
     this.id = rootDivId;
     this.rootDiv = document.createElement("div");
     this._injectStyle = function (styleString) {
+        if (document.getElementById(this.id + "_styles")) {
+            document.getElementById(this.id + "_styles").remove();
+        }
+
         const style = document.createElement("style");
         style.id = this.id + "_styles";
         style.textContent = styleString;

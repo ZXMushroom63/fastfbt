@@ -558,6 +558,11 @@ def register():
     bpy.types.Scene.FbtInstallStatus = bpy.props.StringProperty(default="")
     bpy.types.Scene.FbtInstallLog = bpy.props.StringProperty(default="")
     bpy.types.DOPESHEET_HT_header.prepend(draw_fbt_button)
+    bpy.types.Armature.fbt_mapping = bpy.props.StringProperty(
+        name="FBT Bone Mapping",
+        description="json string of bone mapping data, used to define how bones react to body motion",
+        default="",
+    )
     start_main_thread_comms()
 
 
@@ -573,6 +578,7 @@ def unregister():
     del bpy.types.Scene.FbtIsInstalling
     del bpy.types.Scene.FbtInstallStatus
     del bpy.types.Scene.FbtInstallLog
+    del bpy.types.Armature.fbt_mapping
 
     kill_server()
     dead = True

@@ -13,9 +13,38 @@ function evaluateWeightedArray(arr) {
     });
     return sum / deno; //return NaN if deno is 0
 }
+const DEMOSPEC = {
+    "blenderBone": {
+        "adjust": {
+            "yaw": 0.0,
+            "pitch": 0.0,
+            "roll": 0.0
+        },
+        "readsource": {
+            "type": "RelativeBone", // RelativeBone | RootOrientation
+            // have multiple supported root orientations: eg: hip_root, shoulder_root, face_root
+            // also find a way to fake shoulder rotations
+            "target": "right_hip_to_right_knee"
+        }
+    }
+};
+let mapping = {
+    uid: "",
+    revision: 0,
+    spec: {}
+};
 let trainingBegan = false;
 let trainingKeypoints = 0;
 const skeletonTraining = structuredClone(SKELETON133.bones).map(bone => Object.assign(bone, { length_data: [] }));
+const boneDatalist = document.createElement("datalist");
+boneDatalist.id = "bone_datalist";
+const validSourceBones = SKELETON133.bones.map(x => x.name);
+validSourceBones.forEach(bone => {
+    const opt = document.createElement("option");
+    opt.value = bone;
+    boneDatalist.appendChild(opt);
+});
+document.head.appendChild(boneDatalist);
 const TOTAL_TRAINING_POINTS = 650;
 const cyrb53 = function (str, seed = 0) {
     let h1 = 0xdeadbeef ^ seed, h2 = 0x41c6ce57 ^ seed;
@@ -34,6 +63,9 @@ function hash(o) {
     return cyrb53(JSON.stringify(o));
 }
 (function armatureIIFE() {
+    const mmtablist = new ModMenuTabList();
+    mmtablist.addTab("Test", "<div id='mmrect'></div>")
+    const mm = new ModMenu("Bone Mapping Editor", mmtablist, "bone_mapping_gui", syntheticMenuStyles);
     const container = document.querySelector("#r_armature");
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
@@ -53,7 +85,13 @@ function hash(o) {
     textOverlay.innerText = "Armature Remapper";
     container.appendChild(textOverlay);
 
+    const textOverlay2 = document.createElement("span");
+    textOverlay2.id = "armature-overlay2";
+    textOverlay2.innerText = "null";
+    container.appendChild(textOverlay2);
+
     const rootMat = new THREE.MeshPhongMaterial({ color: 0xff2222, flatShading: true });
+    const mappedMat = new THREE.MeshPhongMaterial({ color: 0x55ff55, flatShading: true });
     const standardMat = new THREE.MeshPhongMaterial({ color: 0xffffff, flatShading: true });
     const selectedMat = new THREE.MeshBasicMaterial({ color: 0xdd9944, flatShading: true, wireframe: true });
     const activeMat = new THREE.MeshBasicMaterial({ color: 0x33ffff, flatShading: true, wireframe: true });
@@ -87,7 +125,6 @@ function hash(o) {
     camera.position.z = 2;
     camera.position.y = 2;
     camera.lookAt(new THREE.Vector3(0, 0, 0));
-
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.update();
     controls.enableDamping = true;
@@ -123,6 +160,7 @@ function hash(o) {
             (bone.name === activeObject && activeMat) ||
             (bone.selected && selectedMat) ||
             (bone.is_root && rootMat) ||
+            (mapping.spec[bone.name] && validSourceBones.includes(mapping.spec[bone.name].readsource.name) && mappedMat) ||
             standardMat
         );
         obj.name = bone.name;
@@ -152,13 +190,21 @@ function hash(o) {
         } else {
             hoveredObject = null;
         }
+        if (hoveredObject) {
+            textOverlay2.style.display = "initial";
+            textOverlay2.style.left = Math.floor(8 + e.x) + "px";
+            textOverlay2.style.top = Math.floor(8 + e.y) + "px";
+            textOverlay2.innerText = hoveredObject;
+        } else {
+            textOverlay2.style.display = "none";
+        }
     });
     renderer.domElement.addEventListener("mouseout", (e) => {
         hoveredObject = null;
     });
     let mbDown = {};
     renderer.domElement.addEventListener("mousedown", (e) => {
-        mbDown = {t:Date.now(), x: e.x, y: e.y};
+        mbDown = { t: Date.now(), x: e.x, y: e.y };
     });
     renderer.domElement.addEventListener("click", (e) => {
         if (!globalThis.last_rpacket) {
@@ -167,15 +213,91 @@ function hash(o) {
         if ((Date.now() - mbDown.t) > 230) {
             return;
         }
-        if (Math.abs(e.x - mbDown.x)+Math.abs(e.y - mbDown.y) > 15) {
+        if (Math.abs(e.x - mbDown.x) + Math.abs(e.y - mbDown.y) > 15) {
             return;
         }
         activeObject = hoveredObject;
+        if (activeObject) {
+            editObject();
+        }
+        rebuildArmature();
+    });
+    function rebuildArmature() {
         destroyArmature();
         Object.values(last_rpacket.roots).forEach(root => {
             buildBone(root);
         });
-    });
+    }
+    function ensureBone(scopeActive) {
+        mapping.spec[scopeActive] ||= {};
+        mapping.spec[scopeActive].adjust ||= { yaw: 0, pitch: 0, roll: 0 };
+        mapping.spec[scopeActive].readsource ||= { type: "RelativeBone", name: "" };
+    }
+    function editObject() {
+        const scopeActive = activeObject;
+        ensureBone(scopeActive);
+        mm.init();
+        const mmrect = document.querySelector("#mmrect");
+        const label = document.createElement("label");
+        label.innerText = "Bind ";
+        const cblock = document.createElement("code");
+        cblock.innerText = activeObject;
+        label.appendChild(cblock);
+        label.append(" source to:");
+        mmrect.appendChild(label);
+        mmrect.appendChild(document.createElement("br"));
+        const bindcheck = document.createElement("small");
+        let chk = () => bindcheck.innerText = SKELETON133.bones.find(x => x.name === mapping.spec[scopeActive].readsource.name)
+            ? "(bone is valid!)"
+            : "(no valid bone is bound.)";
+        const bindtext = document.createElement("input");
+        bindtext.id = "bone_bind";
+        bindtext.type = "text";
+        bindtext.value = mapping.spec[scopeActive].readsource.name;
+        bindtext.autocapitalize = false;
+        bindtext.autocomplete = false;
+        bindtext.autocorrect = false;
+        bindtext.placeholder = "target_bone_name";
+        bindtext.setAttribute("list", "bone_datalist");
+        bindtext.addEventListener("input", () => {
+            mapping.spec[scopeActive].readsource.name = bindtext.value.toLowerCase().trim();
+            chk();
+        });
+        bindtext.addEventListener("blur", () => {
+            rebuildArmature();
+        });
+        mmrect.appendChild(bindtext);
+        mmrect.appendChild(document.createElement("br"));
+        chk();
+        mmrect.appendChild(bindcheck);
+        mmrect.appendChild(document.createElement("br"));
+        mmrect.appendChild(document.createElement("br"));
+        const autosymm = document.createElement("button");
+        autosymm.innerText = "Auto Symmetrize";
+        autosymm.addEventListener("click", () => {
+            const bone = SKELETON133.bones.find(x => x.name === mapping.spec[scopeActive].readsource.name);
+            if (!bone) {
+                toast(`Source "${mapping.spec[scopeActive].readsource.name}" does not exist!`);
+                return;
+            }
+            const other = swapLR(mapping.spec[scopeActive].readsource.name);
+            if (!SKELETON133.bones.find(x => x.name === other)) {
+                toast(`Source "${mapping.spec[scopeActive].readsource.name}" is not symmetrical!`);
+                return;
+            }
+            const candidates = armature_parts.map(x => x.bone.name);
+            const otherBlender = swapLRfuzzy(scopeActive, candidates);
+            if (!otherBlender) {
+                toast(`Failed to find counterpart to "${mapping.spec[scopeActive].readsource.name}"`);
+                return;
+            }
+            ensureBone(otherBlender);
+            mapping.spec[otherBlender].readsource.name = other;
+            toast(`Bound "${otherBlender}" to source: "${mapping.spec[otherBlender].readsource.name}"`);
+            rebuildArmature();
+        });
+        mmrect.appendChild(autosymm);
+    }
     function destroyArmature(alternate, keepGeo) {
         (alternate || armature_parts).forEach(part => {
             if (!keepGeo) {
@@ -188,10 +310,20 @@ function hash(o) {
     statesocket.addEventListener("message", (msg) => {
         const packet = JSON.parse(msg.data);
         globalThis.last_rpacket = packet;
+        if (mapping.uid !== packet.armature_uid) {
+            console.log("New armature selected, wiping mapping.");
+            mapping = packet.mapping_json || {
+                uid: packet.armature_uid,
+                revision: 0,
+                spec: {}
+            }
+        }
 
         textOverlay.innerText = "Armature Remapper\n" +
-            `Selected armature: ${packet.has_armature ? packet.armature_name : "[none selected]"}\n` +
-            `Root bones=[${packet.has_armature ? Object.keys(packet.roots).join(",") : "N/A"}]\n`;
+            `Selected armature: ${packet.has_armature ? packet.armature_name + "; uid=" + packet.armature_uid : "[none selected]"}\n` +
+            `Root bones=[${packet.has_armature ? Object.keys(packet.roots).join(",") : "N/A"}]\n` +
+            `HoverTarget: ${hoveredObject}\n` +
+            `Current Remapper Target: ${activeObject}`;
         const newHash = hash(packet);
         if (packet.has_armature && newHash !== prevHash) {
             destroyArmature();
@@ -296,8 +428,8 @@ function hash(o) {
     }, 1000 / 10);
 })();
 addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-        toggleArmatureViewer();
+    if (e.target.tagName === "INPUT") {
+        return;
     }
     if (e.key === "k") {
         startSkeletonTraining();
