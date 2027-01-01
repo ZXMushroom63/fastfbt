@@ -5,7 +5,12 @@ import optimistix as optx
 import cv2
 import lineax as lx
 from one_euro import OneEuroFilter
+import math
 
+def get_dfov_intrinsics(width: float, height: float, dfov_deg: float):
+    diag = math.hypot(width, height)
+    f = diag / (2.0 * math.tan(math.radians(dfov_deg) / 2.0))
+    return f, f, width / 2.0, height / 2.0
 
 def build_bone_arrays(bone_dicts, num_keypoints=133, hand_indices=None):
     hand_set = set(hand_indices or range(91, 133))
@@ -51,6 +56,7 @@ def _pose_residuals(p_flat, args):
         fy,
         cx,
         cy,
+        z_offset,
         w_data,
         w_bone,
         w_2d,
@@ -62,20 +68,34 @@ def _pose_residuals(p_flat, args):
     num_kpts = p.shape[0]
 
     # bone length error
-    vecs = p[end_idx] - p[start_idx]
+    #z_scale = jnp.array([1.0, 1.0, 1.3], dtype=p[start_idx].dtype)
+    vecs = (p[end_idx] - p[start_idx])
     dists = jnp.sqrt(jnp.sum(vecs * vecs, axis=-1) + 1e-6)
     target_lengths = bone_lengths * unit
     r_bone = w_bone * bone_weights * (dists - target_lengths)
 
-    # reprojection error
-    # z = jnp.maximum(p[:, 2] + 1, 0.1)
-    # u_proj = fx * (p[:, 0] / z) + cx
-    # v_proj = fy * (p[:, 1] / z) + cy
-    # proj_2d = jnp.stack([u_proj, v_proj], axis=-1)
-
-    # gate low confidence in reproj err
-    # conf_w = jnp.where(scores > 0.15, jnp.sqrt(jnp.clip(scores, 0.0, 1.0)), 0.0)
-    # r_2d = (w_2d * conf_w[:, None] * (proj_2d - kpts_2d_filtered)).reshape(-1)
+    
+    
+    # 2d relative direction vector error
+    eps = 1e-6
+    v_2d = kpts_2d_filtered[end_idx] - kpts_2d_filtered[start_idx]
+    len_2d = jnp.sqrt(jnp.sum(v_2d * v_2d, axis=-1) + eps)
+    dir_2d = v_2d / len_2d[:, None]
+    v_3d_screen = jnp.stack(
+        [
+            -p[end_idx, 0] - p[start_idx, 0],
+            -(p[end_idx, 2] - p[start_idx, 2]),
+        ],
+        axis=-1,
+    )
+    len_3d_screen = jnp.sqrt(jnp.sum(v_3d_screen * v_3d_screen, axis=-1) + eps)
+    dir_3d_screen = v_3d_screen / len_3d_screen[:, None]
+    s0 = jnp.clip(scores[start_idx], 0.0, 1.0)
+    s1 = jnp.clip(scores[end_idx], 0.0, 1.0)
+    conf_2d = jnp.where((s0 > 0.3) & (s1 > 0.3), jnp.sqrt(s0 * s1), 0.0)
+    len_gate = jnp.clip(len_2d / 15.0, 0.0, 1.0)
+    cos_sim = jnp.sum(dir_3d_screen * dir_2d, axis=-1)
+    r_2d = (w_2d * conf_2d * len_gate * (1.0 - cos_sim)).reshape(-1)
 
     # simple drag to true pos, normalized by active confidence and bone degree
     conf = jnp.where(
@@ -84,18 +104,24 @@ def _pose_residuals(p_flat, args):
         0.0,
     )
     active_norm = jnp.sqrt(jnp.sum(conf) + 1e-6)
+
     deg = (
         jnp.bincount(start_idx, length=num_kpts)
         + jnp.bincount(end_idx, length=num_kpts)
     ).astype(jnp.float32)
     deg_scale = 1.0 / jnp.sqrt(jnp.maximum(deg, 1.0))
 
+    core_mask = jnp.zeros((num_kpts,), dtype=p.dtype)
+    core_mask = core_mask.at[jnp.array([5, 6, 11, 12])].set(1.0)
+    core_boost = 1.0 + 1.5 * core_mask
+
     pos_diff = p - kpts_3d_raw
     pos_err = jnp.sqrt(jnp.sum(pos_diff * pos_diff, axis=-1) + 1e-6)
     data_scale = 1.0 / (1.0 + 0.25 * pos_err)
+
     r_data = (
         (w_data / active_norm)
-        * (conf * deg_scale)[:, None]
+        * (conf * deg_scale * core_boost)[:, None]
         * data_scale[:, None]
         * pos_diff
     ).reshape(-1)
@@ -108,14 +134,14 @@ def _pose_residuals(p_flat, args):
     spike_scale = 1.0 / (1.0 + 0.5 * vel_jump)
     r_vel = (w_vel * spike_scale[:, None] * vel_diff).reshape(-1)
 
-    return jnp.concatenate([r_bone, r_data, r_vel])  # r_2d
+    return jnp.concatenate([r_bone, r_2d, r_data, r_vel])  # r_2d
 
 
 _LM_SOLVER = optx.LevenbergMarquardt(
     rtol=1e-3, atol=1e-3, linear_solver=lx.AutoLinearSolver(well_posed=False)
 )
 
-
+from config import LM_MAX_STEPS
 @jax.jit
 def solve_3d_pose_jit(p_init, args):
     sol = optx.least_squares(
@@ -123,7 +149,7 @@ def solve_3d_pose_jit(p_init, args):
         _LM_SOLVER,
         p_init.reshape(-1),
         args=args,
-        max_steps=6,
+        max_steps=LM_MAX_STEPS,
         throw=False,
     )
     return sol.value.reshape(-1, 3), sol.result, sol.stats["num_steps"]
@@ -187,6 +213,7 @@ def extract_bone_quaternions(
             q_curr = slerp_quat(prev_quats[i], q_curr, smooth_t)
         quats[i] = q_curr
     return quats
+
 
 def compute_unit(
     kpts_3d,

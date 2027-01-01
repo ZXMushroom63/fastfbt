@@ -7,6 +7,10 @@ from config import (
     RES_SCALE,
     ENABLE_PRETRAINED_SKELETON,
     PRETRAINED_SKELETON_PATH,
+    RTMW3D_MODEL_VARIANT,
+    RTMW3D_DEVICE,
+    CAM_DFOV,
+    CAM_ZOFFSET
 )
 from fastapi import FastAPI, WebSocket
 from fastapi.responses import HTMLResponse, FileResponse
@@ -111,7 +115,7 @@ async def websocket_statesync(websocket: WebSocket):
         await websocket.send_text(forward_packet)
 
 
-from misc_postprocessing import build_bone_arrays, solve_3d_pose_jit, extract_bone_quaternions, compute_unit
+from misc_postprocessing import build_bone_arrays, solve_3d_pose_jit, extract_bone_quaternions, compute_unit, get_dfov_intrinsics
 
 @app.websocket("/framepipe0")
 async def websocket_endpoint(websocket: WebSocket):
@@ -147,6 +151,7 @@ async def websocket_endpoint(websocket: WebSocket):
     dt = float(SENDRATEMS) / 1000.0
     frame_idx = 0
     unit = -1.0
+    zscale = np.asarray([1.0, 1.0, 1.3], dtype=np.float32)
 
     while True:
         ft = time.perf_counter()
@@ -157,10 +162,7 @@ async def websocket_endpoint(websocket: WebSocket):
         dec_timespend = time.perf_counter() - ft
 
         img_height, img_width = img.shape[:2]
-        fx = float(img_width)
-        fy = float(img_height)
-        cx = fx / 2.0
-        cy = fy / 2.0
+        fx, fy, cx, cy = get_dfov_intrinsics(img_width, img_height, CAM_DFOV)
 
         results = rtm_model(img, single_person=True, bbox_thr=0.5)
         bboxes = results.get("bboxes")
@@ -225,10 +227,11 @@ async def websocket_endpoint(websocket: WebSocket):
                 fy,
                 cx,
                 cy,
-                25.0, #w_data
-                12.0, #w_bone
-                0.001, #w_2d
-                0.5, #w_vel
+                CAM_ZOFFSET,
+                4.0, #w_data
+                3.0, #w_bone
+                0.125, #w_2d
+                0.2, #w_vel
                 0.7,
             )
             p_solved_jnp, result, nsteps = solve_3d_pose_jit(jnp.asarray(p_init), args)
@@ -276,7 +279,7 @@ if __name__ == "__main__":
         app.state._logf.flush()
     app.state.log = _log
     log = app.state.log
-    app.state.rtm_model = RTMPose3DInference(model_size="x", device="cuda:0")
+    app.state.rtm_model = RTMPose3DInference(model_size=RTMW3D_MODEL_VARIANT, device=RTMW3D_DEVICE)
     if ENABLE_PRETRAINED_SKELETON:
         try:
             log(f"[SK] Loading skeleton...")
