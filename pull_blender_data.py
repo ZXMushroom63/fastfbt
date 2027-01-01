@@ -25,7 +25,6 @@ def get_state_base():
     if not state["has_armature"]:
         return state
     state["armature_uid"] = str(armature.session_uid)
-    print(state["armature_uid"])
     if "fbt_mapping" in armature:
         try:
             state["mapping_json"] = json.loads(armature.fbt_mapping)
