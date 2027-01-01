@@ -37,6 +37,8 @@ function hash(o) {
     const container = document.querySelector("#r_armature");
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+    const raycaster = new THREE.Raycaster();
+    const mouse = new THREE.Vector2();
 
     const renderer = new THREE.WebGLRenderer({
         antialias: true,
@@ -44,6 +46,7 @@ function hash(o) {
     });
     renderer.setSize(window.innerWidth, window.innerHeight);
     container.appendChild(renderer.domElement);
+    let rect = renderer.domElement.getBoundingClientRect();
 
     const textOverlay = document.createElement("span");
     textOverlay.id = "armature-overlay";
@@ -103,6 +106,7 @@ function hash(o) {
     addEventListener("resize", () => {
         renderer.setSize(window.innerWidth, window.innerHeight);
         camera.aspect = window.innerWidth / window.innerHeight;
+        rect = renderer.domElement.getBoundingClientRect();
     });
 
     const statesocket = new WebSocket("/statepipe0");
@@ -114,17 +118,64 @@ function hash(o) {
         const h = bone.head;
         const len = Math.sqrt(Math.pow(t[0] - h[0], 2) + Math.pow(t[1] - h[1], 2) + Math.pow(t[2] - h[2], 2));
         const geom = new THREE.ConeGeometry(Math.min(0.1, len / 3), len, 12);
-        const obj = new THREE.Mesh(geom, bone.selected ? selectedMat : (bone.is_root ? rootMat : standardMat));
+        const obj = new THREE.Mesh(
+            geom,
+            (bone.name === activeObject && activeMat) ||
+            (bone.selected && selectedMat) ||
+            (bone.is_root && rootMat) ||
+            standardMat
+        );
+        obj.name = bone.name;
         const head = new THREE.Vector3(-h[0], h[2], h[1]);
         const tail = new THREE.Vector3(-t[0], t[2], t[1]);
         const dir = tail.clone().sub(head).normalize();
         const localForward = new THREE.Vector3(0, 1, 0);
         obj.quaternion.setFromUnitVectors(localForward, dir);
         obj.position.copy(head.clone().add(tail.clone().sub(head).multiplyScalar(0.5)));
+        obj.bone = bone;
         scene.add(obj);
         armature_parts.push(obj);
         bone.children.forEach(buildBone);
     }
+    let hoveredObject = null;
+    let activeObject = null;
+    renderer.domElement.addEventListener("mousemove", (e) => {
+        if (rect.height === 0) {
+            rect = renderer.domElement.getBoundingClientRect();
+        }
+        mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(mouse, camera);
+        const intersects = raycaster.intersectObjects(armature_parts, false);
+        if (intersects[0]) {
+            hoveredObject = intersects[0].object.name;
+        } else {
+            hoveredObject = null;
+        }
+    });
+    renderer.domElement.addEventListener("mouseout", (e) => {
+        hoveredObject = null;
+    });
+    let mbDown = {};
+    renderer.domElement.addEventListener("mousedown", (e) => {
+        mbDown = {t:Date.now(), x: e.x, y: e.y};
+    });
+    renderer.domElement.addEventListener("click", (e) => {
+        if (!globalThis.last_rpacket) {
+            return;
+        }
+        if ((Date.now() - mbDown.t) > 230) {
+            return;
+        }
+        if (Math.abs(e.x - mbDown.x)+Math.abs(e.y - mbDown.y) > 15) {
+            return;
+        }
+        activeObject = hoveredObject;
+        destroyArmature();
+        Object.values(last_rpacket.roots).forEach(root => {
+            buildBone(root);
+        });
+    });
     function destroyArmature(alternate, keepGeo) {
         (alternate || armature_parts).forEach(part => {
             if (!keepGeo) {
@@ -155,10 +206,7 @@ function hash(o) {
             destroyArmature();
         }
     });
-    const side = 0.03;
-    const keypointGeo = new THREE.BoxGeometry(side, side, side);
     const personParts = [];
-    const offset = new THREE.Vector3(0.0, 1, -1);
     setInterval(() => {
         destroyArmature(personParts, true);
         if (!latestPose || !latestPose.scores?.[0]) {
@@ -178,14 +226,14 @@ function hash(o) {
             const end = k3p[x.end_idx];
             let geo = new THREE.Geometry();
             geo.vertices.push(
-                ...[startS, endS].map(x => new THREE.Vector3(x[0]+1, x[2], -x[1]))
+                ...[startS, endS].map(x => new THREE.Vector3(x[0] - 1, x[2], -x[1]))
             );
             const line = new THREE.Line(geo, lineDrawMatA);
             scene.add(line);
             personParts.push(line);
             let geo2 = new THREE.Geometry();
             geo2.vertices.push(
-                ...[start, end].map(x => new THREE.Vector3(x[0], x[2], -x[1]))
+                ...[start, end].map(x => new THREE.Vector3(x[0] + 1, x[2], -x[1]))
             );
             const line2 = new THREE.Line(geo2, lineDrawMatB);
             scene.add(line2);
