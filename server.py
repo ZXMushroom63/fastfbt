@@ -88,9 +88,9 @@ async def root():
 
 app.mount("/static", StaticFiles(directory="webgui"), name="webgui")
 
-
 @app.websocket("/ipcpipe0")
 async def websocket_ipc(websocket: WebSocket):
+    log = app.state.log
     global forward_packet
     await websocket.accept()
     while True:
@@ -98,20 +98,31 @@ async def websocket_ipc(websocket: WebSocket):
         try:
             txt = await websocket.receive_text()
         except Exception as e:
-            print(f"server receive failed: {e}")
+            log(f"server receive failed: {e}")
             await asyncio.sleep(1)
             continue
         forward_packet = txt
-
-        # packet = json.loads()
-
+        try:
+            while len(app.state.cli2blend) > 0:
+                await websocket.send_text(app.state.cli2blend[0])
+                app.state.cli2blend.pop(0)
+        except Exception as e:
+            log("ipcLL"+str(e))
 
 @app.websocket("/statepipe0")
 async def websocket_statesync(websocket: WebSocket):
     global forward_packet
     await websocket.accept()
     while True:
-        await asyncio.sleep(0.25)
+        await asyncio.sleep(0.31)
+        try:
+            msg = await asyncio.wait_for(websocket.receive_text(), timeout=0.02)
+            app.state.cli2blend.append(msg)
+        except TimeoutError:
+            pass
+        except Exception as e:
+            log("stateLL"+str(e))
+            pass
         await websocket.send_text(forward_packet)
 
 
@@ -228,10 +239,10 @@ async def websocket_endpoint(websocket: WebSocket):
                 cx,
                 cy,
                 CAM_ZOFFSET,
-                4.0, #w_data
+                6.0, #w_data
                 3.0, #w_bone
                 0.125, #w_2d
-                0.2, #w_vel
+                0.25, #w_vel
                 0.7,
             )
             p_solved_jnp, result, nsteps = solve_3d_pose_jit(jnp.asarray(p_init), args)
@@ -278,6 +289,7 @@ if __name__ == "__main__":
         app.state._logf.write(txt + "\n")
         app.state._logf.flush()
     app.state.log = _log
+    app.state.cli2blend = []
     log = app.state.log
     app.state.rtm_model = RTMPose3DInference(model_size=RTMW3D_MODEL_VARIANT, device=RTMW3D_DEVICE)
     if ENABLE_PRETRAINED_SKELETON:

@@ -318,6 +318,7 @@ function hash(o) {
                 spec: {}
             }
         }
+        statesocket.send("mapping\x00|\x00" + mapping.uid + "\x00|\x00" + JSON.stringify(mapping));
 
         textOverlay.innerText = "Armature Remapper\n" +
             `Selected armature: ${packet.has_armature ? packet.armature_name + "; uid=" + packet.armature_uid : "[none selected]"}\n` +

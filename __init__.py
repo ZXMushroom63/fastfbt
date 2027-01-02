@@ -48,7 +48,7 @@ import tarfile
 import traceback
 import shutil
 import re
-from pull_blender_data import get_state_base
+from pull_blender_data import get_state_base, handle_cli_packet
 
 fbt_thread: subprocess.Popen | None = None
 _install_queue: queue.Queue[tuple[str, str]] = queue.Queue()
@@ -497,9 +497,11 @@ async def comms_loop():
                 while not dead:
                     try:
                         msg = await asyncio.wait_for(wsocket.recv(), timeout=0.33)
+                        handle_cli_packet(msg)
                     except TimeoutError:
                         pass
-                    except:
+                    except Exception as e:
+                        traceback.print_exc(e)
                         break
                     await wsocket.send(json.dumps(get_state_base()))
         except ConnectionRefusedError:
